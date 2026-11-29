@@ -16,13 +16,17 @@ import com.dtrps.modules.itinerary.repository.ItineraryItemRepository;
 import com.dtrps.modules.itinerary.repository.ItinerarySummaryRepository;
 
 import com.dtrps.modules.poi.entity.Place;
+import com.dtrps.modules.poi.entity.PlaceImage;
 import com.dtrps.modules.poi.entity.TransportMode;
+import com.dtrps.modules.poi.repository.PlaceImageRepository;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -35,17 +39,20 @@ public class ItineraryOverviewService {
     private final ItineraryDayRepository dayRepository;
     private final ItineraryItemRepository itemRepository;
     private final ItinerarySummaryRepository summaryRepository;
+    private final PlaceImageRepository placeImageRepository;
 
     public ItineraryOverviewService(
             ItineraryRepository itineraryRepository,
             ItineraryDayRepository dayRepository,
             ItineraryItemRepository itemRepository,
-            ItinerarySummaryRepository summaryRepository
+            ItinerarySummaryRepository summaryRepository,
+            PlaceImageRepository placeImageRepository
     ) {
         this.itineraryRepository = itineraryRepository;
         this.dayRepository = dayRepository;
         this.itemRepository = itemRepository;
         this.summaryRepository = summaryRepository;
+        this.placeImageRepository = placeImageRepository;
     }
 
     /**
@@ -174,7 +181,28 @@ public class ItineraryOverviewService {
                                 "Không tìm thấy dữ liệu tổng hợp chi phí"
                         ));
 
-        // Bước 4: Tạo danh sách ngày kèm hoạt động
+        // Bước 4: Gom hoạt động các ngày và tải ảnh bìa theo lô (1 query tránh N+1)
+        Map<Long, List<ItineraryItem>> itemsByDayId = new HashMap<>();
+        Set<Long> placeIds = new HashSet<>();
+        for (ItineraryDay day : days) {
+            List<ItineraryItem> items = itemRepository.findOrderedByDayId(day.getDayId());
+            itemsByDayId.put(day.getDayId(), items);
+            for (ItineraryItem item : items) {
+                if (item.getPlace() != null && item.getPlace().getPlaceId() != null) {
+                    placeIds.add(item.getPlace().getPlaceId());
+                }
+            }
+        }
+
+        Map<Long, String> coverByPlaceId = new HashMap<>();
+        if (!placeIds.isEmpty()) {
+            for (PlaceImage image : placeImageRepository.findForPlaces(placeIds)) {
+                if (image.getPlace() != null && image.getPlace().getPlaceId() != null) {
+                    coverByPlaceId.putIfAbsent(image.getPlace().getPlaceId(), image.getImageUrl());
+                }
+            }
+        }
+
         List<ItineraryOverviewDtos.DayResponse> dayResponses =
                 new ArrayList<>();
 
@@ -191,15 +219,13 @@ public class ItineraryOverviewService {
                 );
             }
 
-            // Lấy hoạt động theo item_order tăng dần
-            List<ItineraryItem> items =
-                    itemRepository.findOrderedByDayId(day.getDayId());
+            List<ItineraryItem> items = itemsByDayId.getOrDefault(day.getDayId(), List.of());
 
             List<ItineraryOverviewDtos.ActivityResponse>
                     activityResponses = new ArrayList<>();
 
             for (ItineraryItem item : items) {
-                activityResponses.add(toActivityResponse(item));
+                activityResponses.add(toActivityResponse(item, coverByPlaceId));
             }
 
             // estimatedCost được lấy trực tiếp từ VIEW
@@ -242,7 +268,8 @@ public class ItineraryOverviewService {
      */
     private ItineraryOverviewDtos.ActivityResponse
     toActivityResponse(
-            ItineraryItem item
+            ItineraryItem item,
+            Map<Long, String> coverByPlaceId
     ) {
 
         Place place = item.getPlace();
@@ -262,6 +289,7 @@ public class ItineraryOverviewService {
                 place.getPlaceId(),
                 place.getName(),
                 place.getAddress(),
+                coverByPlaceId.get(place.getPlaceId()),
 
                 // BƯỚC 14: Tọa độ thật của điểm đến
                 place.getLatitude(),

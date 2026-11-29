@@ -9,6 +9,7 @@ import com.dtrps.modules.itinerary.entity.TravelPlan;
 import com.dtrps.modules.itinerary.repository.ItineraryDayRepository;
 import com.dtrps.modules.itinerary.repository.ItineraryItemRepository;
 import com.dtrps.modules.itinerary.repository.TravelPlanRepository;
+import com.dtrps.modules.itinerary.repository.TripDayProgressRepository;
 import com.dtrps.modules.itinerary.repository.TripProgressRepository;
 import com.dtrps.modules.poi.entity.Place;
 import com.dtrps.modules.poi.entity.TransportMode;
@@ -34,6 +35,7 @@ public class ItineraryItemService {
     private final ItineraryItemRepository itemRepository;
     private final TravelPlanRepository planRepository;
     private final TripProgressRepository tripProgressRepository;
+    private final TripDayProgressRepository dayProgressRepository;
     private final PlaceRepository placeRepository;
     private final TransportModeRepository transportRepository;
     private final EntityManager entityManager;
@@ -43,6 +45,7 @@ public class ItineraryItemService {
             ItineraryItemRepository itemRepository,
             TravelPlanRepository planRepository,
             TripProgressRepository tripProgressRepository,
+            TripDayProgressRepository dayProgressRepository,
             PlaceRepository placeRepository,
             TransportModeRepository transportRepository,
             EntityManager entityManager
@@ -51,6 +54,7 @@ public class ItineraryItemService {
         this.itemRepository = itemRepository;
         this.planRepository = planRepository;
         this.tripProgressRepository = tripProgressRepository;
+        this.dayProgressRepository = dayProgressRepository;
         this.placeRepository = placeRepository;
         this.transportRepository = transportRepository;
         this.entityManager = entityManager;
@@ -331,29 +335,41 @@ public class ItineraryItemService {
                 );
             }
 
-            if (!TravelPlanStatus.isEditable(lockedPlan.getStatus())) {
+            // Khóa theo từng ngày: chỉ chặn khi cả chuyến đã kết thúc/hủy hoặc chính ngày này đã bắt đầu/hoàn thành.
+            // Các ngày chưa bắt đầu (NOT_STARTED) như Ngày 2, Ngày 3 vẫn được thêm/sửa hoạt động bình thường.
+            if ("COMPLETED".equals(lockedPlan.getStatus())
+                    || "CANCELLED".equals(lockedPlan.getStatus())) {
                 throw new ApiException(
                         HttpStatus.CONFLICT,
-                        "Không thể chỉnh sửa hoạt động khi chuyến đi đang diễn ra hoặc đã kết thúc"
+                        "Không thể chỉnh sửa hoạt động khi chuyến đi đã hoàn thành hoặc đã hủy"
                 );
             }
 
-            // Kiểm tra mọi phiên bản của kế hoạch, kể cả ARCHIVED.
-            // Chỉ khóa trạng thái kế hoạch là chưa đủ nếu một request cũ
-            // đã tạo TripProgress nhưng trạng thái TravelPlan chưa đồng bộ.
-            boolean tripStarted = tripProgressRepository
+            boolean tripFinished = tripProgressRepository
                     .findByItineraryPlanPlanIdOrderByProgressIdAsc(planId)
                     .stream()
                     .anyMatch(progress ->
-                            progress.getStartedAt() != null
-                                    || progress.getCompletedAt() != null
-                                    || !"NOT_STARTED".equals(progress.getStatus())
+                            progress.getCompletedAt() != null
+                                    || "COMPLETED".equals(progress.getStatus())
+                                    || "CANCELLED".equals(progress.getStatus())
                     );
 
-            if (tripStarted) {
+            if (tripFinished) {
                 throw new ApiException(
                         HttpStatus.CONFLICT,
-                        "Chuyến đi đã bắt đầu, không thể chỉnh sửa hoạt động"
+                        "Chuyến đi đã kết thúc, không thể chỉnh sửa hoạt động"
+                );
+            }
+
+            boolean dayLocked = dayProgressRepository.existsByDayDayIdAndStatusIn(
+                    dayId,
+                    Set.of("IN_PROGRESS", "COMPLETED")
+            );
+
+            if (dayLocked) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "Ngày này đang diễn ra hoặc đã hoàn thành, không thể chỉnh sửa hoạt động"
                 );
             }
         } else {

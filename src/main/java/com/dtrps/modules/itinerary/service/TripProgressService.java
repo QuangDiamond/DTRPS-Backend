@@ -18,6 +18,9 @@ import com.dtrps.modules.itinerary.repository.TravelPlanRepository;
 import com.dtrps.modules.itinerary.repository.TripDayProgressRepository;
 import com.dtrps.modules.itinerary.repository.TripProgressRepository;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -236,6 +239,20 @@ public class TripProgressService {
 
         // Chuyển tiến độ toàn chuyến sang IN_PROGRESS.
         if (NOT_STARTED.equals(progress.getStatus())) {
+
+            // Nếu bắt đầu Ngày 1 sớm hơn ngày dự kiến → tự tịnh tiến startDate / endDate về hôm nay
+            // (giờ Việt Nam). Các ngày lịch trình (visitDate) và dự báo thời tiết đều tự tính theo startDate.
+            if (dayNumber == 1 && plan.getStartDate() != null) {
+                LocalDate today = LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh"));
+                if (today.isBefore(plan.getStartDate())) {
+                    long span = (plan.getEndDate() != null && !plan.getEndDate().isBefore(plan.getStartDate()))
+                            ? ChronoUnit.DAYS.between(plan.getStartDate(), plan.getEndDate())
+                            : 0L;
+                    plan.setStartDate(today);
+                    plan.setEndDate(today.plusDays(span));
+                    planRepository.save(plan);
+                }
+            }
 
             progress.setStatus(IN_PROGRESS);
             progress.setStartedAt(now);

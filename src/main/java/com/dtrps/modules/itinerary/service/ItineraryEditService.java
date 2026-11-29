@@ -27,6 +27,7 @@ public class ItineraryEditService {
     private final ItineraryDayRepository days;
     private final ItineraryItemRepository items;
     private final TripProgressRepository progress;
+    private final TripDayProgressRepository dayProgress;
     private final PlanPlaceRepository selected;
     private final PlaceRepository places;
     private final PlaceOpeningHourRepository hours;
@@ -34,13 +35,15 @@ public class ItineraryEditService {
 
     public ItineraryEditService(TravelPlanRepository plans, ItineraryRepository itineraries,
                                 ItineraryDayRepository days, ItineraryItemRepository items,
-                                TripProgressRepository progress, PlanPlaceRepository selected,
+                                TripProgressRepository progress, TripDayProgressRepository dayProgress,
+                                PlanPlaceRepository selected,
                                 PlaceRepository places, PlaceOpeningHourRepository hours, PlacePriceRepository prices) {
         this.plans = plans;
         this.itineraries = itineraries;
         this.days = days;
         this.items = items;
         this.progress = progress;
+        this.dayProgress = dayProgress;
         this.selected = selected;
         this.places = places;
         this.hours = hours;
@@ -58,11 +61,14 @@ public class ItineraryEditService {
         // Cùng thứ tự khóa với TripProgressService và ItineraryItemService.
         TravelPlan plan = plans.lockById(planId).orElseThrow(this::notFound);
         if (!Objects.equals(plan.getUser().getUserId(), userId)) throw notFound();
-        if (!TravelPlanStatus.isEditable(plan.getStatus()) ||
+        // Khóa theo từng ngày: chỉ chặn cả chuyến khi COMPLETED / CANCELLED;
+        // khi chuyến đang IN_PROGRESS vẫn cho sửa các ngày chưa bắt đầu (NOT_STARTED).
+        if ("COMPLETED".equals(plan.getStatus()) || "CANCELLED".equals(plan.getStatus()) ||
                 progress.findByItineraryPlanPlanIdOrderByProgressIdAsc(planId).stream()
-                        .anyMatch(p -> p.getStartedAt() != null || p.getCompletedAt() != null
-                                || !"NOT_STARTED".equals(p.getStatus()))) {
-            throw conflict("Chỉ được sửa lịch trình trước khi chuyến đi bắt đầu.");
+                        .anyMatch(p -> p.getCompletedAt() != null
+                                || "COMPLETED".equals(p.getStatus())
+                                || "CANCELLED".equals(p.getStatus()))) {
+            throw conflict("Không thể sửa lịch trình khi chuyến đi đã hoàn thành hoặc đã hủy.");
         }
         Itinerary active = itineraries.findFirstByPlanPlanIdAndStatusOrderByVersionNumberDesc(planId, "ACTIVE")
                 .orElseThrow(this::notFound);
@@ -142,6 +148,12 @@ public class ItineraryEditService {
                     row.setSource("USER");
                     selected.save(row);
                 }
+            }
+        }
+        // Kiểm tra từng ngày bị tác động: ngày đã bắt đầu (IN_PROGRESS) hoặc hoàn thành (COMPLETED) không được sửa.
+        for (Long changedDayId : changedDays) {
+            if (dayProgress.existsByDayDayIdAndStatusIn(changedDayId, Set.of("IN_PROGRESS", "COMPLETED"))) {
+                throw conflict("Chỉ được chỉnh sửa các ngày chưa bắt đầu.");
             }
         }
         // Mọi thay đổi (kể cả plan_places) rollback nếu một ngày không hợp lệ.

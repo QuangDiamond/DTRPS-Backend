@@ -28,6 +28,7 @@ public final class ItineraryOverviewDtos {
             Long placeId,
             String placeName,
             String placeAddress,
+            String imageUrl,
             Double latitude,
             Double longitude,
             LocalTime startTime,
@@ -39,6 +40,44 @@ public final class ItineraryOverviewDtos {
             String notes,
             String status
     ) {
+
+        /** Constructor giữ tương thích ngược khi không truyền imageUrl. */
+        public ActivityResponse(
+                Long itemId,
+                Integer itemOrder,
+                Long placeId,
+                String placeName,
+                String placeAddress,
+                Double latitude,
+                Double longitude,
+                LocalTime startTime,
+                LocalTime endTime,
+                BigDecimal estimatedCost,
+                Long transportModeId,
+                String transportModeName,
+                Integer travelTimeMinutes,
+                String notes,
+                String status
+        ) {
+            this(
+                    itemId,
+                    itemOrder,
+                    placeId,
+                    placeName,
+                    placeAddress,
+                    null,
+                    latitude,
+                    longitude,
+                    startTime,
+                    endTime,
+                    estimatedCost,
+                    transportModeId,
+                    transportModeName,
+                    travelTimeMinutes,
+                    notes,
+                    status
+            );
+        }
 
         /**
          * Constructor tuong thich voi Service hien tai.
@@ -67,6 +106,7 @@ public final class ItineraryOverviewDtos {
                     placeId,
                     placeName,
                     placeAddress,
+                    null,
                     null,
                     null,
                     startTime,

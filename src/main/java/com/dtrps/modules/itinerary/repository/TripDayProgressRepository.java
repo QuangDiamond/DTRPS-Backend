@@ -3,6 +3,7 @@ package com.dtrps.modules.itinerary.repository;
 
 import com.dtrps.modules.itinerary.entity.TripDayProgress;
 import jakarta.persistence.LockModeType;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -39,6 +40,12 @@ public interface TripDayProgressRepository
     boolean existsByProgressProgressIdAndStatus(
             Long progressId,
             String status
+    );
+
+    // Kiểm tra một ngày cụ thể đã bắt đầu hoặc hoàn thành chưa (khóa chỉnh sửa theo từng ngày).
+    boolean existsByDayDayIdAndStatusIn(
+            Long dayId,
+            Collection<String> statuses
     );
 
     // Khóa bản ghi ngày đã tồn tại trước khi cập nhật.
