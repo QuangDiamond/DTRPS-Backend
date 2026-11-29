@@ -97,6 +97,7 @@ public class RecommendationService {
             availableCandidates =
                 candidates.findCandidates(
                     profile.planId(),
+                    userId,
                     profile.destination(),
                     profile.lodgingCodes(),
                     queryVector
@@ -121,6 +122,7 @@ public class RecommendationService {
             availableCandidates =
                 candidates.findRuleOnlyCandidates(
                     profile.planId(),
+                    userId,
                     profile.destination(),
                     profile.lodgingCodes()
                 );

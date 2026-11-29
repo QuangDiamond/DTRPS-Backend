@@ -124,6 +124,7 @@ AND p.category_id IS NOT NULL
 AND (
     COALESCE(main_parent.code, main_cat.code) <> 'lodging'
     %s
+    %s
 )
 
         ORDER BY %s
@@ -144,13 +145,33 @@ AND (
         )
         """;
 
+    // Địa điểm người dùng đã lưu Yêu thích tại tỉnh đến luôn được giữ lại để chấm % phù hợp.
+    private static final String FAVORITE_ALLOWED = """
+        OR EXISTS (
+            SELECT 1
+            FROM favorites fav
+            WHERE fav.user_id = :userId
+              AND fav.place_id = p.place_id
+        )
+        """;
+
     public List<Candidate> findCandidates(
             Long planId,
             String destination,
             Collection<String> lodgingCodes,
             float[] queryVector) {
 
-        return query(planId, destination, lodgingCodes, queryVector);
+        return query(planId, null, destination, lodgingCodes, queryVector);
+    }
+
+    public List<Candidate> findCandidates(
+            Long planId,
+            Long userId,
+            String destination,
+            Collection<String> lodgingCodes,
+            float[] queryVector) {
+
+        return query(planId, userId, destination, lodgingCodes, queryVector);
     }
 
     public List<Candidate> findRuleOnlyCandidates(
@@ -158,11 +179,21 @@ AND (
             String destination,
             Collection<String> lodgingCodes) {
 
-        return query(planId, destination, lodgingCodes, null);
+        return query(planId, null, destination, lodgingCodes, null);
+    }
+
+    public List<Candidate> findRuleOnlyCandidates(
+            Long planId,
+            Long userId,
+            String destination,
+            Collection<String> lodgingCodes) {
+
+        return query(planId, userId, destination, lodgingCodes, null);
     }
 
     private List<Candidate> query(
             Long planId,
+            Long userId,
             String destination,
             Collection<String> lodgingCodes,
             float[] queryVector) {
@@ -192,10 +223,13 @@ AND (
         boolean hasLodging =
             lodgingCodes != null && !lodgingCodes.isEmpty();
 
+        boolean hasUser = userId != null;
+
         String sql = BASE_SQL.formatted(
             similarityExpression,
             embeddingJoin,
             hasLodging ? LODGING_ALLOWED : "",
+            hasUser ? FAVORITE_ALLOWED : "",
             orderExpression
         );
 
@@ -206,6 +240,10 @@ AND (
                     "destination",
                     destination.trim().toLowerCase(Locale.ROOT)
                 );
+
+        if (hasUser) {
+            params.addValue("userId", userId);
+        }
 
         if (hasLodging) {
             params.addValue("lodgingCodes", List.copyOf(lodgingCodes));
