@@ -38,10 +38,10 @@ public final class ItineraryOverviewDtos {
             String transportModeName,
             Integer travelTimeMinutes,
             String notes,
-            String status
+            String status,
+            Long travelDistanceMeters
     ) {
 
-        /** Constructor giữ tương thích ngược khi không truyền imageUrl. */
         public ActivityResponse(
                 Long itemId,
                 Integer itemOrder,
@@ -59,6 +59,7 @@ public final class ItineraryOverviewDtos {
                 String notes,
                 String status
         ) {
+
             this(
                     itemId,
                     itemOrder,
@@ -75,16 +76,11 @@ public final class ItineraryOverviewDtos {
                     transportModeName,
                     travelTimeMinutes,
                     notes,
-                    status
+                    status,
+                    null
             );
         }
 
-        /**
-         * Constructor tuong thich voi Service hien tai.
-         *
-         * Buoc 14 se cap nhat Service de truyen
-         * latitude va longitude that tu Place.
-         */
         public ActivityResponse(
                 Long itemId,
                 Integer itemOrder,
@@ -100,6 +96,7 @@ public final class ItineraryOverviewDtos {
                 String notes,
                 String status
         ) {
+
             this(
                     itemId,
                     itemOrder,
@@ -116,7 +113,8 @@ public final class ItineraryOverviewDtos {
                     transportModeName,
                     travelTimeMinutes,
                     notes,
-                    status
+                    status,
+                    null
             );
         }
     }

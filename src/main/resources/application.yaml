@@ -113,6 +113,12 @@ app:
     cache-ttl-minutes: ${WEATHER_CACHE_TTL_MINUTES:60}
     heavy-rain-probability: ${WEATHER_HEAVY_RAIN_PROBABILITY:70}
     heavy-rain-mm-per-hour: ${WEATHER_HEAVY_RAIN_MM_PER_HOUR:7.6}
-    storm-weather-codes: ${WEATHER_STORM_CODES:65,67,82,95,96,99}
+    storm-weather-codes:
+      - 65
+      - 67
+      - 82
+      - 95
+      - 96
+      - 99
     # Background job runs on the server only: every local run shares the same database
     jobs-enabled: ${WEATHER_JOBS_ENABLED:false}

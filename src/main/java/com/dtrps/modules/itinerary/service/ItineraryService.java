@@ -193,7 +193,17 @@ public class ItineraryService {
             day.setItinerary(itinerary);
             day.setDayNumber(dayNumber);
             day.setTitle("Ngày " + dayNumber);
-            day.setNotes(null);
+
+            List<String> dailyWarnings = scheduler.dayWarnings(
+                    schedule.get(dayNumber - 1),
+                    plan
+            );
+
+            day.setNotes(
+                    dailyWarnings.isEmpty()
+                            ? null
+                            : String.join("\n", dailyWarnings)
+            );
 
             days.add(day);
         }
@@ -216,6 +226,9 @@ public class ItineraryService {
                 item.setStartTime(visit.start());
                 item.setEndTime(visit.end());
                 item.setTravelTimeMinutes(visit.travelMinutes());
+                item.setTravelDistanceMeters(
+                        visit.travelDistanceMeters()
+                );
                 item.setEstimatedCost(visit.estimatedCost());
                 item.setNotes(visit.note());
                 item.setStatus("PLANNED");
@@ -275,7 +288,41 @@ public class ItineraryService {
                                 itinerary.getItineraryId()
                         );
 
-        return toResponse(itinerary, days, List.of());
+        List<String> warnings = new ArrayList<>();
+
+        for (ItineraryDay day : days) {
+
+            if (day.getNotes() != null
+                    && !day.getNotes().isBlank()) {
+
+                warnings.add(
+                        "Ngày " + day.getDayNumber()
+                                + ": " + day.getNotes()
+                );
+            }
+
+            List<ItineraryItem> activities =
+                    itemRepository.findOrderedByDayId(
+                            day.getDayId()
+                    );
+
+            for (ItineraryItem item : activities) {
+
+                if (item.getNotes() != null
+                        && item.getNotes().startsWith(
+                        "[Cảnh báo lịch trình]"
+                )) {
+
+                    warnings.add(
+                            "Ngày " + day.getDayNumber()
+                                    + " - " + item.getPlace().getName()
+                                    + ": " + item.getNotes()
+                    );
+                }
+            }
+        }
+
+        return toResponse(itinerary, days, warnings);
     }
 
     /**

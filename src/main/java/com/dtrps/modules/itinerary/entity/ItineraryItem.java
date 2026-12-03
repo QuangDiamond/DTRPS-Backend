@@ -83,6 +83,8 @@ public class ItineraryItem {
 
   @Column(name = "travel_time_minutes")
   private Integer travelTimeMinutes;
+    @Column(name = "travel_distance_meters")
+    private Long travelDistanceMeters;
 
   @Column(name = "notes", columnDefinition = "text")
   private String notes;

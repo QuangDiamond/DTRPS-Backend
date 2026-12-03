@@ -32,7 +32,11 @@ class ItinerarySchedulingServiceTest {
 
   @BeforeEach
   void setUp() {
-    scheduler = new ItinerarySchedulingService(openingHours, prices);
+      scheduler = new ItinerarySchedulingService(
+              openingHours,
+              prices,
+              new TravelDistanceMatrixService(null)
+      );
     lenient().when(openingHours.findByPlacePlaceIdOrderByDayOfWeekAsc(anyLong())).thenReturn(List.of());
     lenient().when(prices.findByPlacePlaceIdOrderByPriceIdAsc(anyLong())).thenReturn(List.of());
   }
