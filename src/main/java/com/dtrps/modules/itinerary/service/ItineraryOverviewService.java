@@ -302,7 +302,8 @@ public class ItineraryOverviewService {
                 transportModeName,
                 item.getTravelTimeMinutes(),
                 item.getNotes(),
-                item.getStatus()
+                item.getStatus(),
+                item.getTravelDistanceMeters()
         );
     }
 }

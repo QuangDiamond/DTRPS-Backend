@@ -3,6 +3,7 @@ package com.dtrps.modules.maps.service;
 import com.dtrps.exception.ApiException;
 import com.dtrps.modules.maps.config.GoongProperties;
 import com.fasterxml.jackson.databind.JsonNode;
+import org.springframework.web.client.HttpStatusCodeException;
 import java.time.Duration;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -52,10 +53,40 @@ public class GoongRestGateway implements GoongGateway {
               })
           .retrieve()
           .body(JsonNode.class);
+    } catch (HttpStatusCodeException e) {
+
+        String response = e.getResponseBodyAsString();
+
+        // Không để lộ API Key trong log.
+        response = response.replace(
+                properties.apiKey(),
+                "[REDACTED]"
+        );
+
+        log.warn(
+                "Goong request failed. Path: {}, Status: {}, Response: {}",
+                path,
+                e.getStatusCode(),
+                response.substring(0, Math.min(response.length(), 500))
+        );
+
+        throw new ApiException(
+                HttpStatus.BAD_GATEWAY,
+                UNAVAILABLE
+        );
+
     } catch (RestClientException e) {
-      // Never log the URL: it carries the API key
-      log.warn("Goong request to {} failed: {}", path, e.getClass().getSimpleName());
-      throw new ApiException(HttpStatus.BAD_GATEWAY, UNAVAILABLE);
+
+        log.warn(
+                "Goong request to {} failed: {}",
+                path,
+                e.getClass().getSimpleName()
+        );
+
+        throw new ApiException(
+                HttpStatus.BAD_GATEWAY,
+                UNAVAILABLE
+        );
     }
   }
 }

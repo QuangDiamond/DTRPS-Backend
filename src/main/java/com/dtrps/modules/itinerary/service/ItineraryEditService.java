@@ -32,12 +32,21 @@ public class ItineraryEditService {
     private final PlaceRepository places;
     private final PlaceOpeningHourRepository hours;
     private final PlacePriceRepository prices;
+    private final TravelDistanceMatrixService distanceMatrix;
 
-    public ItineraryEditService(TravelPlanRepository plans, ItineraryRepository itineraries,
-                                ItineraryDayRepository days, ItineraryItemRepository items,
-                                TripProgressRepository progress, TripDayProgressRepository dayProgress,
-                                PlanPlaceRepository selected,
-                                PlaceRepository places, PlaceOpeningHourRepository hours, PlacePriceRepository prices) {
+    public ItineraryEditService(
+            TravelPlanRepository plans,
+            ItineraryRepository itineraries,
+            ItineraryDayRepository days,
+            ItineraryItemRepository items,
+            TripProgressRepository progress,
+            TripDayProgressRepository dayProgress,
+            PlanPlaceRepository selected,
+            PlaceRepository places,
+            PlaceOpeningHourRepository hours,
+            PlacePriceRepository prices,
+            TravelDistanceMatrixService distanceMatrix
+    ) {
         this.plans = plans;
         this.itineraries = itineraries;
         this.days = days;
@@ -48,6 +57,7 @@ public class ItineraryEditService {
         this.places = places;
         this.hours = hours;
         this.prices = prices;
+        this.distanceMatrix = distanceMatrix;
     }
 
     public record EditRequest(Long itineraryId, Long itemId, Long placeId,
@@ -177,50 +187,247 @@ public class ItineraryEditService {
         }
     }
 
-    private void validateDay(TravelPlan plan, ItineraryDay day, List<ItineraryItem> rows, Map<Long, String> previousLegs) {
-        LocalDate date = plan.getStartDate().plusDays(day.getDayNumber() - 1L);
+    private void validateDay(
+            TravelPlan plan,
+            ItineraryDay day,
+            List<ItineraryItem> rows,
+            Map<Long, String> previousLegs
+    ) {
+
+        LocalDate date = plan.getStartDate()
+                .plusDays(day.getDayNumber() - 1L);
+
+        List<Place> placesInDay = rows.stream()
+                .map(ItineraryItem::getPlace)
+                .toList();
+
+        TravelDistanceMatrixService.Matrix matrix =
+                distanceMatrix.build(plan, placesInDay);
+
         ItineraryItem previous = null;
+
+        long totalTravel = 0;
+
+        List<String> dayWarnings = new ArrayList<>();
+
+        int pending = 0;
+
         for (ItineraryItem item : rows) {
-            LocalTime start = item.getStartTime(), end = item.getEndTime();
-            String label = "Ngày " + day.getDayNumber() + " – " + item.getPlace().getName() + ": ";
-            if (start == null || end == null || !end.isAfter(start)) {
-                throw invalid(label + "giờ kết thúc phải sau giờ bắt đầu.");
-            }
-            List<PlaceOpeningHour> schedule = hours.findByPlacePlaceIdOrderByDayOfWeekAsc(item.getPlace().getPlaceId());
-            if (!schedule.isEmpty()) {
-                PlaceOpeningHour opening = schedule.stream()
-                        .filter(h -> h.getDayOfWeek() != null && h.getDayOfWeek() == date.getDayOfWeek().getValue())
-                        .findFirst().orElse(null);
-                if (opening == null || Boolean.TRUE.equals(opening.getIsClosed())
-                        || (opening.getOpenTime() != null && start.isBefore(opening.getOpenTime()))
-                        || (opening.getCloseTime() != null && end.isAfter(opening.getCloseTime()))) {
-                    throw invalid(label + "khung giờ không phù hợp giờ mở cửa đã lưu.");
+
+            Place place = item.getPlace();
+
+            LocalTime start = item.getStartTime();
+            LocalTime end = item.getEndTime();
+
+            List<String> warnings = new ArrayList<>();
+
+            if (start == null || end == null) {
+
+                pending++;
+
+                warnings.add(
+                        "Hoạt động chưa có khung giờ phù hợp. "
+                                + "Vui lòng điều chỉnh."
+                );
+
+            } else {
+
+                List<PlaceOpeningHour> schedule =
+                        hours.findByPlacePlaceIdOrderByDayOfWeekAsc(
+                                place.getPlaceId()
+                        );
+
+                if (!schedule.isEmpty()) {
+
+                    PlaceOpeningHour opening = schedule.stream()
+                            .filter(h ->
+                                    h.getDayOfWeek() != null
+                                            && h.getDayOfWeek()
+                                            == date.getDayOfWeek().getValue()
+                            )
+                            .findFirst()
+                            .orElse(null);
+
+                    if (opening == null
+                            || Boolean.TRUE.equals(
+                            opening.getIsClosed()
+                    )) {
+
+                        warnings.add(
+                                "Địa điểm có thể đóng cửa "
+                                        + "vào ngày này."
+                        );
+
+                    } else {
+
+                        LocalTime open = opening.getOpenTime();
+                        LocalTime close = opening.getCloseTime();
+
+                        boolean overnight =
+                                open != null
+                                        && close != null
+                                        && close.isBefore(open);
+
+                        if ((open != null && start.isBefore(open))
+                                || (close != null
+                                && !overnight
+                                && end.isAfter(close))) {
+
+                            warnings.add(
+                                    "Khung giờ không phù hợp "
+                                            + "với giờ mở cửa."
+                            );
+                        }
+                    }
                 }
             }
-            int travel = previous == null ? 0 : estimateTravel(previous.getPlace(), item.getPlace());
-            if (previous != null && ChronoUnit.MINUTES.between(previous.getEndTime(), start) < travel) {
-                throw invalid(label + "trùng giờ hoặc không đủ " + travel + " phút di chuyển từ hoạt động trước. Hãy điều chỉnh giờ.");
-            }
+
+            TravelDistanceMatrixService.Leg leg =
+                    previous == null
+                            ? new TravelDistanceMatrixService.Leg(
+                            0, 0, false
+                    )
+                            : matrix.leg(previous.getPlace(), place);
+
+            int travel = leg.minutes();
+
             item.setTravelTimeMinutes(travel);
-            // Không giữ phương tiện do hệ thống/khách đã chọn nếu tuyến mới chưa được xác nhận.
-            if (!Objects.equals(previousLegs.get(item.getItemId()), legKey(previous, item))) item.setTransportMode(null);
+            item.setTravelDistanceMeters(
+                    leg.distanceMeters()
+            );
+
+            totalTravel += travel;
+
+            if (travel > TravelDistanceMatrixService.FAR_MINUTES) {
+
+                warnings.add(
+                        "Chặng di chuyển dài, khoảng "
+                                + travel + " phút."
+                );
+            }
+
+            if (leg.estimated()) {
+
+                warnings.add(
+                        "Thời gian di chuyển chỉ là ước lượng."
+                );
+            }
+
+            if (previous != null
+                    && previous.getEndTime() != null
+                    && start != null) {
+
+                long available = ChronoUnit.MINUTES.between(
+                        previous.getEndTime(),
+                        start
+                );
+
+                if (available < 0) {
+
+                    warnings.add(
+                            "Hoạt động bị trùng thời gian "
+                                    + "với hoạt động trước."
+                    );
+
+                } else if (available < travel) {
+
+                    warnings.add(
+                            "Không đủ thời gian di chuyển. "
+                                    + "Cần khoảng " + travel + " phút."
+                    );
+                }
+            }
+
+            // Xóa cảnh báo hệ thống cũ,
+            // nhưng cố gắng giữ lại ghi chú khác.
+
+            String existingNotes = item.getNotes();
+
+            if (existingNotes != null) {
+
+                existingNotes = existingNotes
+                        .split("\\[Cảnh báo lịch trình\\]", 2)[0]
+                        .trim();
+            }
+
+            String warningText = warnings.isEmpty()
+                    ? ""
+                    : "[Cảnh báo lịch trình] "
+                    + String.join(" ", warnings);
+
+            String combined = existingNotes == null
+                    || existingNotes.isBlank()
+                    ? warningText
+                    : existingNotes
+                    + (warningText.isBlank()
+                    ? ""
+                    : "\n" + warningText);
+
+            item.setNotes(
+                    combined.isBlank() ? null : combined
+            );
+
+            // Giữ logic kiểm tra thay đổi tuyến đường cũ.
+
+            if (!Objects.equals(
+                    previousLegs.get(item.getItemId()),
+                    legKey(previous, item)
+            )) {
+
+                item.setTransportMode(null);
+            }
+
             previous = item;
         }
+
+        if (totalTravel > TravelDistanceMatrixService
+                .DAILY_TRAVEL_WARNING) {
+
+            dayWarnings.add(
+                    "Tổng thời gian di chuyển dự kiến "
+                            + totalTravel + " phút. "
+                            + "Các địa điểm có thể ở xa nhau."
+            );
+        }
+
+        int preferredCount = switch (
+                plan.getTravelPace() == null
+                        ? "BALANCED"
+                        : plan.getTravelPace()
+                ) {
+            case "RELAXED" -> 3;
+            case "PACKED" -> 6;
+            default -> 4;
+        };
+
+        if (rows.size() > preferredCount) {
+
+            dayWarnings.add(
+                    "Số lượng hoạt động vượt quá "
+                            + "nhịp độ du lịch đã chọn."
+            );
+        }
+
+        if (pending > 0) {
+
+            dayWarnings.add(
+                    pending + " hoạt động chưa có khung giờ "
+                            + "phù hợp."
+            );
+        }
+
+        day.setNotes(
+                dayWarnings.isEmpty()
+                        ? null
+                        : String.join("\n", dayWarnings)
+        );
     }
 
     private String legKey(ItineraryItem previous, ItineraryItem current) {
         return (previous == null ? "START" : previous.getPlace().getPlaceId().toString()) + ":" + current.getPlace().getPlaceId();
     }
 
-    // Cùng công thức ước lượng của bộ lập lịch hiện có, không phải Goong Directions thực tế.
-    private int estimateTravel(Place a, Place b) {
-        if (a.getLatitude() == null || a.getLongitude() == null || b.getLatitude() == null || b.getLongitude() == null) return 25;
-        double lat1 = Math.toRadians(a.getLatitude()), lat2 = Math.toRadians(b.getLatitude());
-        double h = Math.pow(Math.sin((lat2 - lat1) / 2), 2)
-                + Math.cos(lat1) * Math.cos(lat2) * Math.pow(Math.sin(Math.toRadians(b.getLongitude() - a.getLongitude()) / 2), 2);
-        double km = 6371 * 2 * Math.asin(Math.min(1, Math.sqrt(h)));
-        return Math.min(120, Math.max(10, (int) Math.ceil(km / 25 * 60) + 10));
-    }
+
 
     private BigDecimal referenceCost(Place place, TravelPlan plan) {
         PlacePrice fee = prices.findByPlacePlaceIdOrderByPriceIdAsc(place.getPlaceId()).stream()
