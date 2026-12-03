@@ -1,5 +1,7 @@
 package com.dtrps.modules.itinerary.dto;
 
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
@@ -39,6 +41,8 @@ public final class TravelPlanDtos {
         String travelPace();
 
         List<String> experiencePreferences();
+
+        TripRecommendationOptions recommendationOptions();
     }
 
     public record CreateRequest(
@@ -48,7 +52,7 @@ public final class TravelPlanDtos {
             @NotNull(message = "Ngày kết thúc không được để trống") LocalDate endDate,
             @DecimalMin("0.00") @Digits(integer = 13, fraction = 2) BigDecimal budget,
             @Pattern(regexp = "[A-Za-z]{3}") String currency,
-            @Positive Integer groupSize,
+            @Positive @Max(20) Integer groupSize,
             String description,
 
             // Sở thích của chuyến: mã loại hình con trong place_categories,
@@ -56,16 +60,24 @@ public final class TravelPlanDtos {
             @Size(max = 50) List<@NotBlank @Size(max = 50) String> categoryCodes,
             @Pattern(regexp = "RELAXED|BALANCED|PACKED", message = "Nhịp độ không hợp lệ")
             String travelPace,
-            @Size(max = 22) List<@NotBlank @Size(max = 50) String> experiencePreferences)
+            @Size(max = 22) List<@NotBlank @Size(max = 50) String> experiencePreferences,
+            @Valid TripRecommendationOptions recommendationOptions)
             implements PlanFields {
 
         // Giữ tương thích các lời gọi constructor cũ (bao gồm unit test).
+        public CreateRequest(String title, String destination, LocalDate startDate, LocalDate endDate,
+                BigDecimal budget, String currency, Integer groupSize, String description,
+                List<String> categoryCodes, String travelPace, List<String> experiencePreferences) {
+            this(title, destination, startDate, endDate, budget, currency, groupSize, description,
+                    categoryCodes, travelPace, experiencePreferences, null);
+        }
+
         public CreateRequest(
                 String title, String destination, LocalDate startDate, LocalDate endDate,
                 BigDecimal budget, String currency, Integer groupSize, String description,
                 List<String> categoryCodes, String travelPace) {
             this(title, destination, startDate, endDate, budget, currency, groupSize,
-                    description, categoryCodes, travelPace, null);
+                    description, categoryCodes, travelPace, null, null);
         }
     }
 
@@ -77,21 +89,29 @@ public final class TravelPlanDtos {
             @NotNull(message = "Ngày kết thúc không được để trống") LocalDate endDate,
             @DecimalMin("0.00") @Digits(integer = 13, fraction = 2) BigDecimal budget,
             @Pattern(regexp = "[A-Za-z]{3}") String currency,
-            @Positive Integer groupSize,
+            @Positive @Max(20) Integer groupSize,
             String description,
             @Size(max = 50) List<@NotBlank @Size(max = 50) String> categoryCodes,
             @Pattern(regexp = "RELAXED|BALANCED|PACKED", message = "Nhịp độ không hợp lệ")
             String travelPace,
-            @Size(max = 22) List<@NotBlank @Size(max = 50) String> experiencePreferences)
+            @Size(max = 22) List<@NotBlank @Size(max = 50) String> experiencePreferences,
+            @Valid TripRecommendationOptions recommendationOptions)
             implements PlanFields {
 
         // Giữ tương thích các lời gọi constructor cũ (bao gồm unit test).
+        public UpdateRequest(String title, String destination, LocalDate startDate, LocalDate endDate,
+                BigDecimal budget, String currency, Integer groupSize, String description,
+                List<String> categoryCodes, String travelPace, List<String> experiencePreferences) {
+            this(title, destination, startDate, endDate, budget, currency, groupSize, description,
+                    categoryCodes, travelPace, experiencePreferences, null);
+        }
+
         public UpdateRequest(
                 String title, String destination, LocalDate startDate, LocalDate endDate,
                 BigDecimal budget, String currency, Integer groupSize, String description,
                 List<String> categoryCodes, String travelPace) {
             this(title, destination, startDate, endDate, budget, currency, groupSize,
-                    description, categoryCodes, travelPace, null);
+                    description, categoryCodes, travelPace, null, null);
         }
     }
 
@@ -125,5 +145,6 @@ public final class TravelPlanDtos {
 
             // Tổng chi phí Backend tính từ lịch trình ACTIVE (tổng estimated_cost các hoạt động);
             // null nếu kế hoạch chưa có lịch trình. Khác với budget (ngân sách người dùng tự nhập).
-            BigDecimal estimatedCost) {}
+            BigDecimal estimatedCost,
+            TripRecommendationOptions recommendationOptions) {}
 }

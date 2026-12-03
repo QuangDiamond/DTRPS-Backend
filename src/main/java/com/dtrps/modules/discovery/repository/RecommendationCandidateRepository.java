@@ -35,6 +35,8 @@ public class RecommendationCandidateRepository {
             p.name,
             p.address,
             p.description,
+            province.name AS province_name,
+            COALESCE(main_parent.code, main_cat.code) AS category_group,
             p.latitude,
             p.longitude,
             main_cat.code AS primary_category_code,
@@ -94,8 +96,8 @@ LEFT JOIN place_categories main_parent
         WHERE p.status = 'ACTIVE'
 
           AND (
-              LOWER(TRIM(province.name)) = :destination
-              OR LOWER(TRIM(province.code)) = :destination
+              LOWER(TRIM(province.name)) IN (:destinations)
+              OR LOWER(TRIM(province.code)) IN (:destinations)
           )
 
           AND NOT EXISTS (
@@ -160,8 +162,7 @@ AND (
             String destination,
             Collection<String> lodgingCodes,
             float[] queryVector) {
-
-        return query(planId, null, destination, lodgingCodes, queryVector);
+        return findCandidates(planId, null, destination, lodgingCodes, queryVector);
     }
 
     public List<Candidate> findCandidates(
@@ -170,16 +171,14 @@ AND (
             String destination,
             Collection<String> lodgingCodes,
             float[] queryVector) {
-
-        return query(planId, userId, destination, lodgingCodes, queryVector);
+        return query(planId, userId, List.of(destination), lodgingCodes, queryVector, false);
     }
 
     public List<Candidate> findRuleOnlyCandidates(
             Long planId,
             String destination,
             Collection<String> lodgingCodes) {
-
-        return query(planId, null, destination, lodgingCodes, null);
+        return findRuleOnlyCandidates(planId, null, destination, lodgingCodes);
     }
 
     public List<Candidate> findRuleOnlyCandidates(
@@ -187,20 +186,25 @@ AND (
             Long userId,
             String destination,
             Collection<String> lodgingCodes) {
+        return query(planId, userId, List.of(destination), lodgingCodes, null, false);
+    }
 
-        return query(planId, userId, destination, lodgingCodes, null);
+    public List<Candidate> findTripCandidates(
+            Long planId, Long userId, List<String> provinces, float[] queryVector) {
+        return query(planId, userId, provinces, List.of("lodging"), queryVector, true);
     }
 
     private List<Candidate> query(
             Long planId,
             Long userId,
-            String destination,
+            List<String> destinations,
             Collection<String> lodgingCodes,
-            float[] queryVector) {
+            float[] queryVector,
+            boolean includePlacesWithoutVector) {
 
         if (planId == null
-                || destination == null
-                || destination.isBlank()) {
+                || destinations == null
+                || destinations.isEmpty()) {
             throw new IllegalArgumentException(
                 "PlanId và destination không hợp lệ"
             );
@@ -212,9 +216,7 @@ AND (
             ? "1.0 - (e.embedding <=> CAST(:queryVector AS vector))"
             : "NULL::double precision";
 
-        String embeddingJoin = hasVector
-            ? "JOIN"
-            : "LEFT JOIN";
+        String embeddingJoin = hasVector && !includePlacesWithoutVector ? "JOIN" : "LEFT JOIN";
 
         String orderExpression = hasVector
             ? "e.embedding <=> CAST(:queryVector AS vector), p.place_id"
@@ -237,8 +239,8 @@ AND (
             new MapSqlParameterSource()
                 .addValue("planId", planId)
                 .addValue(
-                    "destination",
-                    destination.trim().toLowerCase(Locale.ROOT)
+                    "destinations",
+                    destinations.stream().map(value -> value.trim().toLowerCase(Locale.ROOT)).toList()
                 );
 
         if (hasUser) {
@@ -285,7 +287,9 @@ AND (
             (Double) rs.getObject("longitude"),
             (Double) rs.getObject("cosine_similarity"),
             rs.getBoolean("strenuous"),
-            rs.getString("description")
+            rs.getString("description"),
+            rs.getString("province_name"),
+            rs.getString("category_group")
         );
     }
 
@@ -329,6 +333,15 @@ AND (
         Double cosineSimilarity,
         boolean strenuous,
         /** Mô tả địa điểm – dùng để giải thích lý do gợi ý (không trả ra API). */
-        String description
-    ) {}
+        String description,
+        String province,
+        String categoryGroup
+    ) {
+        public Candidate(Long placeId, String name, String address, String primaryCategoryCode,
+                Set<String> categoryCodes, String priceType, BigDecimal referencePrice, Double latitude,
+                Double longitude, Double cosineSimilarity, boolean strenuous, String description) {
+            this(placeId, name, address, primaryCategoryCode, categoryCodes, priceType, referencePrice,
+                    latitude, longitude, cosineSimilarity, strenuous, description, null, null);
+        }
+    }
 }

@@ -92,16 +92,33 @@ public class PreferenceQueryBuilder {
                 .append(".");
         }
 
-        appendPhrases(
-            text,
-            " Yêu cầu đặc biệt: ",
-            profile.specialNeeds() == null ? List.of() : List.copyOf(profile.specialNeeds()),
-            SPECIAL_NEED_PHRASES
-        );
+        Set<String> needs = new LinkedHashSet<>(profile.specialNeeds());
+        if (profile.options() != null && profile.options().dining() != null) {
+            needs.remove("vegetarian");
+            if ("VEGETARIAN".equals(profile.options().dining())) needs.add("vegetarian");
+        }
+        appendPhrases(text, " Yêu cầu đặc biệt: ", List.copyOf(needs), SPECIAL_NEED_PHRASES);
 
         String budget = budgetLevel(profile);
         if (budget != null) {
             text.append(" Ngân sách ").append(budget).append(".");
+        }
+
+        if (profile.options() != null) {
+            List<String> transportPhrases = profile.options().selectedTransports().stream()
+                .map(code -> switch (code) {
+                case "walk" -> "đi bộ, dễ tiếp cận từ đường đi bộ";
+                case "car" -> "đi ô tô, đường ô tô thuận tiện, có chỗ đỗ xe";
+                case "motorbike" -> "đi xe máy, đường xe máy thuận tiện";
+                case "bus" -> "đi xe khách, thuận tiện từ bến xe";
+                case "train" -> "đi tàu hỏa, thuận tiện từ ga tàu";
+                case "plane" -> "đi máy bay, thuận tiện di chuyển từ sân bay";
+                default -> null;
+                }).filter(java.util.Objects::nonNull).toList();
+            if (!transportPhrases.isEmpty()) {
+                text.append(" Phù hợp với một trong các cách di chuyển: ")
+                    .append(String.join(" hoặc ", transportPhrases)).append(".");
+            }
         }
 
         String pace = profile.travelPace() == null ? null : PACE_PHRASES.get(profile.travelPace().toUpperCase());

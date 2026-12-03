@@ -12,7 +12,6 @@ import com.dtrps.modules.poi.repository.PlaceReviewRepository;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -48,15 +47,10 @@ public class PartnerPlaceService {
             .findByPlanIdAndUserUserId(planId, userId)
             .orElseThrow(
                 () -> new ApiException(HttpStatus.NOT_FOUND, "Không tìm thấy kế hoạch du lịch"));
-    String destination =
-        plan.getDestination() == null ? "" : plan.getDestination().trim().toLowerCase(Locale.ROOT);
-    if (destination.isEmpty()) {
-      return List.of();
-    }
 
     // Một địa điểm chỉ hiện một lần dù có nhiều niêm yết.
     Map<Long, BusinessListing> byPlace = new LinkedHashMap<>();
-    for (BusinessListing listing : listings.findVerifiedInProvince(destination)) {
+    for (BusinessListing listing : listings.findVerifiedInProvinces(plan.destinationKeys())) {
       byPlace.putIfAbsent(listing.getPlace().getPlaceId(), listing);
     }
     if (byPlace.isEmpty()) {

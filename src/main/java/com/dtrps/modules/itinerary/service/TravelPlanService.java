@@ -3,6 +3,7 @@ package com.dtrps.modules.itinerary.service;
 
 import com.dtrps.exception.ApiException;
 import com.dtrps.modules.itinerary.dto.TravelPlanDtos;
+import com.dtrps.modules.itinerary.dto.TripRecommendationOptions;
 import com.dtrps.modules.itinerary.entity.TravelPlan;
 import com.dtrps.modules.itinerary.entity.PlanPlace;
 import com.dtrps.modules.itinerary.repository.ItineraryRepository;
@@ -14,8 +15,10 @@ import com.dtrps.modules.itinerary.repository.TripDayProgressRepository;
 import com.dtrps.modules.itinerary.repository.TripProgressRepository;
 import com.dtrps.modules.poi.entity.PlaceCategory;
 import com.dtrps.modules.poi.entity.PlacePrice;
+import com.dtrps.modules.poi.entity.Province;
 import com.dtrps.modules.poi.repository.PlaceCategoryRepository;
 import com.dtrps.modules.poi.repository.PlacePriceRepository;
+import com.dtrps.modules.poi.repository.ProvinceRepository;
 import com.dtrps.modules.user.entity.User;
 import com.dtrps.modules.user.repository.UserRepository;
 import com.dtrps.modules.weather.service.WeatherNotificationService;
@@ -79,6 +82,7 @@ public class TravelPlanService {
     private final UserRepository userRepository;
     private final PlaceCategoryRepository categoryRepository;
     private final WeatherNotificationService weatherNotificationService;
+    private final ProvinceRepository provinceRepository;
 
     public TravelPlanService(
             TravelPlanRepository planRepository,
@@ -91,7 +95,8 @@ public class TravelPlanService {
             TripProgressRepository tripProgressRepository,
             UserRepository userRepository,
             PlaceCategoryRepository categoryRepository,
-            WeatherNotificationService weatherNotificationService) {
+            WeatherNotificationService weatherNotificationService,
+            ProvinceRepository provinceRepository) {
 
         this.planRepository = planRepository;
         this.planInterestRepository = planInterestRepository;
@@ -104,6 +109,7 @@ public class TravelPlanService {
         this.userRepository = userRepository;
         this.categoryRepository = categoryRepository;
         this.weatherNotificationService = weatherNotificationService;
+        this.provinceRepository = provinceRepository;
     }
 
     // =========================================================
@@ -181,6 +187,11 @@ public class TravelPlanService {
                     "Chuyến đi đã bắt đầu, không thể sửa kế hoạch");
         }
 
+        if (plan.getRecommendationOptions() != null && request.recommendationOptions() == null
+                && !Objects.equals(plan.getDestination(), trimmed(request.destination()))) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Hãy cập nhật danh sách tỉnh/thành cùng điểm đến.");
+        }
+
         // Nếu đã có itinerary thì không được thay đổi
         // điểm đến hoặc ngày đi/ngày về.
         boolean tripChanged =
@@ -194,7 +205,10 @@ public class TravelPlanService {
                         plan.getEndDate(),
                         request.endDate());
 
-        if (tripChanged
+        boolean provincesChanged = request.recommendationOptions() != null
+                && !Objects.equals(plan.destinationKeys(), request.recommendationOptions().provinceCodes()
+                        .stream().map(code -> code.toLowerCase(Locale.ROOT)).toList());
+        if ((tripChanged || provincesChanged)
                 && itineraryRepository.existsByPlanPlanId(planId)) {
             throw new ApiException(
                     HttpStatus.CONFLICT,
@@ -202,6 +216,12 @@ public class TravelPlanService {
         }
 
         applyFields(plan, request);
+        if (provincesChanged && planPlaceRepository
+                .findByPlanPlanIdOrderByPriorityDescPlanPlaceIdAsc(planId).stream()
+                .anyMatch(selected -> !plan.includesProvince(selected.getPlace().getProvince()))) {
+            throw new ApiException(HttpStatus.CONFLICT,
+                    "Hãy bỏ các địa điểm đã chọn ở tỉnh/thành muốn xóa trước khi lưu.");
+        }
 
         return toResponse(planRepository.saveAndFlush(plan));
     }
@@ -414,6 +434,26 @@ public class TravelPlanService {
     // HÀM PHỤ — GÁN THÔNG TIN KẾ HOẠCH
     // =========================================================
 
+    private void applyRecommendationOptions(TravelPlan plan, TripRecommendationOptions options) {
+        List<Province> provinces = options.provinceCodes().stream()
+                .map(code -> provinceRepository.findByCode(code).orElseThrow(() ->
+                        new ApiException(HttpStatus.BAD_REQUEST, "Tỉnh/thành không hợp lệ: " + code)))
+                .toList();
+        if (provinces.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Hãy chọn ít nhất một tỉnh/thành.");
+        }
+        if (!options.lodgingCodes().isEmpty()) {
+            Set<String> lodging = categoryRepository.findByStatusOrderByCategoryIdAsc("ACTIVE").stream()
+                    .filter(category -> category.getParent() != null && "lodging".equals(category.getParent().getCode()))
+                    .map(PlaceCategory::getCode).collect(Collectors.toSet());
+            if (!lodging.containsAll(options.lodgingCodes())) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "Loại lưu trú không hợp lệ.");
+            }
+        }
+        plan.setDestination(provinces.get(0).getName());
+        plan.setRecommendationOptions(options);
+    }
+
     private void applyFields(
             TravelPlan plan,
             TravelPlanDtos.PlanFields fields) {
@@ -429,6 +469,9 @@ public class TravelPlanService {
 
         plan.setTitle(trimmed(fields.title()));
         plan.setDestination(trimmed(fields.destination()));
+        if (fields.recommendationOptions() != null) {
+            applyRecommendationOptions(plan, fields.recommendationOptions());
+        }
         plan.setStartDate(fields.startDate());
         plan.setEndDate(fields.endDate());
         plan.setBudget(fields.budget());
@@ -632,7 +675,7 @@ public class TravelPlanService {
                 plan.getExperiencePreferences() == null
                         ? List.of()
                         : List.copyOf(plan.getExperiencePreferences()),
-                estimatedCostOf(plan.getPlanId()));
+                estimatedCostOf(plan.getPlanId()), plan.getRecommendationOptions());
     }
 
     /**

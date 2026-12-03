@@ -61,6 +61,7 @@ class TravelPlanServiceTest {
   @Mock private UserRepository userRepository;
   @Mock private PlaceCategoryRepository categoryRepository;
   @Mock private WeatherNotificationService weatherNotificationService;
+  @Mock private com.dtrps.modules.poi.repository.ProvinceRepository provinceRepository;
 
   private TravelPlanService service;
   private User owner;
@@ -79,7 +80,8 @@ class TravelPlanServiceTest {
             tripProgressRepository,
             userRepository,
             categoryRepository,
-            weatherNotificationService);
+            weatherNotificationService,
+            provinceRepository);
     owner = new User();
     owner.setUserId(OWNER_ID);
   }

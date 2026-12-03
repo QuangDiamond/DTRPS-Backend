@@ -172,9 +172,7 @@ public class ItineraryEditService {
 
     private void requireDestination(Place place, TravelPlan plan) {
         if (!"ACTIVE".equals(place.getStatus())) throw invalid("Địa điểm chưa hoạt động.");
-        String destination = plan.getDestination().trim();
-        if (place.getProvince() == null || (!destination.equalsIgnoreCase(place.getProvince().getName())
-                && !destination.equalsIgnoreCase(place.getProvince().getCode()))) {
+        if (!plan.includesProvince(place.getProvince())) {
             throw invalid("Địa điểm phải thuộc tỉnh/thành của chuyến đi.");
         }
     }

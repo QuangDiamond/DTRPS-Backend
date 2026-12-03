@@ -1,6 +1,8 @@
 
 package com.dtrps.modules.itinerary.entity;
 
+import com.dtrps.modules.itinerary.dto.TripRecommendationOptions;
+import com.dtrps.modules.poi.entity.Province;
 import com.dtrps.modules.user.entity.User;
 
 import jakarta.persistence.Column;
@@ -19,6 +21,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import lombok.Getter;
 import lombok.Setter;
@@ -74,6 +77,25 @@ public class TravelPlan {
 
     @Column(name = "destination", nullable = false, length = 255)
     private String destination;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "recommendation_options", columnDefinition = "jsonb")
+    private TripRecommendationOptions recommendationOptions;
+
+    public List<String> destinationKeys() {
+        if (recommendationOptions != null) {
+            return recommendationOptions.provinceCodes().stream()
+                    .map(code -> code.toLowerCase(Locale.ROOT)).toList();
+        }
+        return List.of(destination.trim().toLowerCase(Locale.ROOT));
+    }
+
+    public boolean includesProvince(Province province) {
+        if (province == null) return false;
+        List<String> keys = destinationKeys();
+        return keys.contains(province.getCode().trim().toLowerCase(Locale.ROOT))
+                || keys.contains(province.getName().trim().toLowerCase(Locale.ROOT));
+    }
 
     @Column(name = "start_date", nullable = false)
     private LocalDate startDate;

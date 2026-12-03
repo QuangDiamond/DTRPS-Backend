@@ -95,7 +95,9 @@ public class RecommendationService {
                 embeddingGateway.embed(queryText);
 
             availableCandidates =
-                candidates.findCandidates(
+                profile.options() != null
+                    ? candidates.findTripCandidates(planId, userId, profile.options().provinceCodes(), queryVector)
+                    : candidates.findCandidates(
                     profile.planId(),
                     userId,
                     profile.destination(),
@@ -120,7 +122,9 @@ public class RecommendationService {
             );
 
             availableCandidates =
-                candidates.findRuleOnlyCandidates(
+                profile.options() != null
+                    ? candidates.findTripCandidates(planId, userId, profile.options().provinceCodes(), null)
+                    : candidates.findRuleOnlyCandidates(
                     profile.planId(),
                     userId,
                     profile.destination(),
@@ -135,6 +139,11 @@ public class RecommendationService {
                 .toList();
         }
 
+        if (profile.options() != null) {
+            availableCandidates = availableCandidates.stream()
+                .filter(candidate -> matchesTripPreferences(candidate, profile))
+                .toList();
+        }
         int available = availableCandidates.size();
 
         // 6. Weighted Scoring.
@@ -208,14 +217,19 @@ public class RecommendationService {
                 why.matchPercent(),
                 why.matchLabel(),
                 why.reasons(),
-                why.cautions()
+                why.cautions(),
+                candidate.province(),
+                candidate.categoryGroup()
             ));
         }
 
         // 11. Cảnh báo thiếu địa điểm.
-        if (available < needed) {
+        long sightseeingCount = profile.options() == null ? available : availableCandidates.stream()
+            .filter(candidate -> !"fnb".equals(candidate.categoryGroup()) && !"lodging".equals(candidate.categoryGroup()))
+            .count();
+        if (sightseeingCount < needed) {
             warnings.add(
-                "Chỉ có " + available
+                "Chỉ có " + sightseeingCount
                 + " địa điểm phù hợp điều kiện lọc, "
                 + "trong khi kế hoạch cần khoảng "
                 + needed + " địa điểm."
@@ -230,6 +244,19 @@ public class RecommendationService {
             List.copyOf(items),
             List.copyOf(warnings)
         );
+    }
+
+    private boolean matchesTripPreferences(Candidate candidate, PlanProfile profile) {
+        var options = profile.options();
+        if ("lodging".equals(candidate.categoryGroup()) && !options.lodgingCodes().isEmpty()) {
+            return options.lodgingCodes().stream().anyMatch(code -> hasCategory(candidate, code));
+        }
+        if ("fnb".equals(candidate.categoryGroup()) && "VEGETARIAN".equals(options.dining())) {
+            String text = (candidate.name() + " " + candidate.description()).toLowerCase(java.util.Locale.ROOT);
+            return text.contains("món chay") || text.contains("ăn chay")
+                || text.contains("thuần chay") || text.contains("nhà hàng chay") || text.contains("quán chay");
+        }
+        return true;
     }
 
     private int placesPerDay(String pace) {
@@ -277,7 +304,9 @@ public class RecommendationService {
         /** Lý do gợi ý (tối đa 4), dựa trên các thành phần chấm điểm và mô tả địa điểm. */
         List<String> reasons,
         /** Lưu ý (chi phí cao, phải leo trèo…); rỗng nếu không có. */
-        List<String> cautions
+        List<String> cautions,
+        String province,
+        String categoryGroup
     ) {}
 
     public record RecommendationResponse(

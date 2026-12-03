@@ -94,7 +94,7 @@ class DiscoveryServicesUnitTest {
     when(resolver.resolve(1L, 10L)).thenReturn(prof);
     when(queryBuilder.build(prof)).thenReturn("Đà Nẵng danh lam thắng cảnh");
     when(gateway.embed(any())).thenReturn(new float[] {0.1f, 0.2f});
-    when(repo.findCandidates(eq(10L), eq("Đà Nẵng"), anyList(), any())).thenReturn(List.of(c1, c2));
+    when(repo.findCandidates(eq(10L), eq(1L), eq("Đà Nẵng"), anyList(), any())).thenReturn(List.of(c1, c2));
     when(scorer.score(c1, prof))
         .thenReturn(new ScoredCandidate(c1, 0.72, new ScoreBreakdown(0.7, 0.8, 1.0, 1.0), false));
     when(scorer.score(c2, prof))
@@ -169,7 +169,7 @@ class DiscoveryServicesUnitTest {
     when(queryBuilder.build(prof)).thenReturn("Đà Nẵng");
     when(gateway.embed(any()))
         .thenThrow(new ApiException(HttpStatus.BAD_GATEWAY, "OpenAI unavailable"));
-    when(repo.findRuleOnlyCandidates(eq(10L), eq("Đà Nẵng"), anyList())).thenReturn(List.of(c1));
+    when(repo.findRuleOnlyCandidates(eq(10L), eq(1L), eq("Đà Nẵng"), anyList())).thenReturn(List.of(c1));
     when(scorer.score(c1, prof))
         .thenReturn(new ScoredCandidate(c1, 0.75, new ScoreBreakdown(0.0, 1.0, 1.0, 1.0), false));
     when(images.findForPlaces(anyCollection())).thenReturn(List.of());
@@ -182,7 +182,7 @@ class DiscoveryServicesUnitTest {
     assertThat(res.degraded()).isTrue();
     assertThat(res.needed()).isEqualTo(3);
     assertThat(res.warnings()).anyMatch(w -> w.contains("Dịch vụ AI tạm thời không khả dụng"));
-    verify(repo).findRuleOnlyCandidates(eq(10L), eq("Đà Nẵng"), anyList());
+    verify(repo).findRuleOnlyCandidates(eq(10L), eq(1L), eq("Đà Nẵng"), anyList());
   }
 
   @Test
@@ -200,7 +200,7 @@ class DiscoveryServicesUnitTest {
     when(resolver.resolve(1L, 10L)).thenReturn(prof);
     when(queryBuilder.build(prof)).thenReturn("Đà Nẵng gia đình");
     when(gateway.embed(any())).thenReturn(new float[] {0.1f});
-    when(repo.findCandidates(eq(10L), eq("Đà Nẵng"), anyList(), any()))
+    when(repo.findCandidates(eq(10L), eq(1L), eq("Đà Nẵng"), anyList(), any()))
         .thenReturn(List.of(bar, park));
     when(scorer.score(park, prof))
         .thenReturn(new ScoredCandidate(park, 0.85, new ScoreBreakdown(0.8, 1.0, 1.0, 1.0), false));
@@ -362,7 +362,7 @@ class DiscoveryServicesUnitTest {
     img.setPlace(place);
     img.setImageUrl("https://cdn.example/furama.jpg");
 
-    when(listings.findVerifiedInProvince("đà nẵng")).thenReturn(List.of(l1, l2));
+    when(listings.findVerifiedInProvinces(List.of("đà nẵng"))).thenReturn(List.of(l1, l2));
     when(images.findForPlaces(Set.of(50L))).thenReturn(List.of(img));
     when(reviews.ratingsFor(Set.of(50L)))
         .thenReturn(List.<Object[]>of(new Object[] {50L, 4.76, 12L}));

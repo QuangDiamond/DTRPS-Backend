@@ -51,12 +51,14 @@ public class PlaceScorer {
         // chỉ dùng Category + Budget và chuẩn hóa lại trọng số.
         boolean degraded = semantic == null;
 
+        String priority = profile.options() == null ? null : profile.options().priority();
+        double semanticWeight = "PLACE".equals(priority) ? 0.70 : "BUDGET".equals(priority) ? 0.35 : SEMANTIC_WEIGHT;
+        double categoryWeight = "BUDGET".equals(priority) ? 0.15 : CATEGORY_WEIGHT;
+        double budgetWeight = "PLACE".equals(priority) ? 0.10 : "BUDGET".equals(priority) ? 0.50 : BUDGET_WEIGHT;
         double total = degraded
-            ? (CATEGORY_WEIGHT * category + BUDGET_WEIGHT * budget)
-                / (CATEGORY_WEIGHT + BUDGET_WEIGHT)
-            : SEMANTIC_WEIGHT * semantic
-                + CATEGORY_WEIGHT * category
-                + BUDGET_WEIGHT * budget;
+            ? (categoryWeight * category + budgetWeight * budget)
+                / (categoryWeight + budgetWeight)
+            : semanticWeight * semantic + categoryWeight * category + budgetWeight * budget;
 
         double adjustment =
             profile.limitedMobility() && candidate.strenuous() ? MOBILITY_PENALTY : 1.0;
@@ -82,6 +84,10 @@ public class PlaceScorer {
         Set<String> preferred =
             normalized(profile.categoryCodes());
 
+        if (profile.options() != null && "lodging".equals(candidate.categoryGroup())
+                && !profile.options().lodgingCodes().isEmpty()) {
+            preferred = normalized(profile.options().lodgingCodes());
+        }
         Set<String> actual =
             normalized(candidate.categoryCodes());
 
@@ -89,8 +95,9 @@ public class PlaceScorer {
             return NEUTRAL;
         }
 
+        Set<String> preferredCodes = preferred;
         long matches = actual.stream()
-            .filter(preferred::contains)
+            .filter(preferredCodes::contains)
             .count();
 
         return (double) matches / actual.size();

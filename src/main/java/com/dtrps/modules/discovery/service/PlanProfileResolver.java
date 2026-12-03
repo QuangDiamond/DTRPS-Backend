@@ -3,6 +3,7 @@ package com.dtrps.modules.discovery.service;
 
 import com.dtrps.exception.ApiException;
 import com.dtrps.modules.itinerary.entity.TravelPlan;
+import com.dtrps.modules.itinerary.dto.TripRecommendationOptions;
 import com.dtrps.modules.itinerary.repository.TravelPlanRepository;
 import com.dtrps.modules.poi.entity.PlaceCategory;
 import com.dtrps.modules.poi.entity.SpecialNeed;
@@ -114,7 +115,8 @@ public class PlanProfileResolver {
                     .map(SpecialNeed::getCode)
                     .filter(Objects::nonNull)
                     .collect(Collectors.toUnmodifiableSet()))
-                .orElse(Set.of())
+                .orElse(Set.of()),
+            plan.getRecommendationOptions()
         );
     }
 
@@ -157,8 +159,15 @@ public class PlanProfileResolver {
         String companionType,
         List<String> lodgingCodes,
         List<String> experienceCodes,
-        Set<String> specialNeeds
+        Set<String> specialNeeds,
+        TripRecommendationOptions options
     ) {
+        public PlanProfile(Long planId, String destination, int days, int groupSize, BigDecimal totalBudget,
+                String currency, String travelPace, List<String> categoryCodes, List<String> categoryNames,
+                String companionType, List<String> lodgingCodes, List<String> experienceCodes, Set<String> specialNeeds) {
+            this(planId, destination, days, groupSize, totalBudget, currency, travelPace, categoryCodes,
+                    categoryNames, companionType, lodgingCodes, experienceCodes, specialNeeds, null);
+        }
         /** Có trẻ nhỏ: yêu cầu đặc biệt "kids" hoặc đi theo hình thức "Gia đình" (form ghi chú: có trẻ nhỏ). */
         public boolean withKids() {
             if (specialNeeds.contains("kids")) {

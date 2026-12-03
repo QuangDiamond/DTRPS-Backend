@@ -59,9 +59,9 @@ public interface BusinessListingRepository
       "select l from BusinessListing l join fetch l.business b join fetch l.place p"
           + " left join fetch p.category c join p.province pr"
           + " where l.status = 'APPROVED' and b.status = 'ACTIVE' and p.status = 'ACTIVE'"
-          + " and (lower(trim(pr.name)) = :destination or lower(trim(pr.code)) = :destination)"
+          + " and (lower(trim(pr.name)) in :destinations or lower(trim(pr.code)) in :destinations)"
           + " order by l.approvedAt desc nulls last, l.listingId desc")
-  List<BusinessListing> findVerifiedInProvince(@Param("destination") String destination);
+  List<BusinessListing> findVerifiedInProvinces(@Param("destinations") java.util.List<String> destinations);
 
   boolean existsByPlacePlaceId(Long placeId);
 

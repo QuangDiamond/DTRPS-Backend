@@ -18,7 +18,6 @@ import jakarta.persistence.criteria.JoinType;
 import java.math.BigDecimal;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -65,23 +64,13 @@ public class PlanPlaceService {
     ) {
         TravelPlan plan = requirePlan(userId, planId);
 
-        String destination = plan.getDestination()
-                .trim()
-                .toLowerCase(Locale.ROOT);
+        List<String> destinations = plan.destinationKeys();
 
         Specification<Place> spec = (root, query, cb) -> cb.and(
                 cb.equal(root.get("status"), "ACTIVE"),
                 cb.or(
-                        cb.equal(
-                                cb.lower(
-                                        root.join("province", JoinType.LEFT)
-                                                .get("name")),
-                                destination),
-                        cb.equal(
-                                cb.lower(
-                                        root.join("province", JoinType.LEFT)
-                                                .get("code")),
-                                destination)
+                        cb.lower(root.join("province", JoinType.LEFT).get("name")).in(destinations),
+                        cb.lower(root.join("province", JoinType.LEFT).get("code")).in(destinations)
                 )
         );
 
@@ -180,6 +169,10 @@ public class PlanPlaceService {
                         HttpStatus.NOT_FOUND,
                         "Địa điểm không tồn tại hoặc chưa ACTIVE"
                 ));
+
+        if (plan.getRecommendationOptions() != null && !plan.includesProvince(place.getProvince())) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Địa điểm phải thuộc tỉnh/thành của chuyến đi.");
+        }
 
         if (!selected.existsByPlanPlanIdAndPlacePlaceId(
                 planId,
