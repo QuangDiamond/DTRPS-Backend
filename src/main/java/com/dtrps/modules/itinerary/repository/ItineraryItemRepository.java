@@ -55,6 +55,20 @@ public interface ItineraryItemRepository
             @Param("itemId") Long itemId
     );
 
+    // Có hoạt động nào rơi vào ngày thứ > maxDayNumber của lịch trình ACTIVE kế hoạch này không —
+    // dùng khi rút ngắn số ngày chuyến đi, để chặn mất dữ liệu ngầm.
+    @Query("""
+      SELECT COUNT(i)
+      FROM ItineraryItem i
+      WHERE i.day.itinerary.plan.planId = :planId
+        AND i.day.itinerary.status = 'ACTIVE'
+        AND i.day.dayNumber > :maxDayNumber
+      """)
+    long countItemsBeyondDay(
+            @Param("planId") Long planId,
+            @Param("maxDayNumber") int maxDayNumber
+    );
+
     // Các địa điểm thuộc chuyến đi đang diễn ra hoặc bắt đầu trong khoảng [today, limit] — phạm
     // vi cập nhật của WeatherRefreshJob (chỉ lịch trình ACTIVE mới tính).
     @Query("""
