@@ -18,6 +18,7 @@ import jakarta.persistence.criteria.JoinType;
 import java.math.BigDecimal;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -29,6 +30,30 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class PlanPlaceService {
+
+    private static final String TRANSPORT_LABEL = "Phương tiện tiếp cận:";
+
+    private static String transportSuggestion(String description) {
+        if (description == null) return null;
+        return description.lines()
+                .map(String::strip)
+                .filter(line -> line.startsWith(TRANSPORT_LABEL))
+                .map(line -> line.substring(TRANSPORT_LABEL.length()).strip().toLowerCase(Locale.ROOT))
+                .reduce((previous, current) -> current)
+                .map(PlanPlaceService::transportCode)
+                .orElse(null);
+    }
+
+    private static String transportCode(String note) {
+        if (note.startsWith("cả hai (ô tô và xe máy)")
+                || note.startsWith("ô tô hoặc xe máy ")
+                || note.startsWith("có thể cân nhắc ô tô hoặc xe máy ")) {
+            return "BOTH";
+        }
+        if (note.equals("ô tô.")) return "CAR";
+        if (note.equals("xe máy.") || note.startsWith("xe máy tùy tuyến ")) return "MOTORBIKE";
+        return null;
+    }
 
     private final TravelPlanRepository plans;
     private final PlanPlaceRepository selected;
@@ -131,7 +156,8 @@ public class PlanPlaceService {
                         p.latitude(),
                         p.longitude(),
                         true,
-                        "SELECTED"
+                        "SELECTED",
+                        p.transportSuggestion()
                 ))
                 .toList();
 
@@ -362,7 +388,8 @@ public class PlanPlaceService {
                             place.getLatitude(),
                             place.getLongitude(),
                             selectedIds.contains(place.getPlaceId()),
-                            source
+                            source,
+                            transportSuggestion(place.getDescription())
                     );
                 })
                 .toList();
