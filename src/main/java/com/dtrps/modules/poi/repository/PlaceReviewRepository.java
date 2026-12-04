@@ -4,6 +4,7 @@ import com.dtrps.modules.poi.entity.PlaceReview;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -28,6 +29,11 @@ public interface PlaceReviewRepository
 
   /** Khách có thể đánh giá nhiều lần (mỗi lần đi lại một lần) — không còn unique theo user+place. */
   long countByUserUserIdAndPlacePlaceId(Long userId, Long placeId);
+
+  /** Đánh giá gần nhất của khách cho địa điểm này — để xem lại (read-only), có thể không có. */
+  @EntityGraph(attributePaths = "user")
+  Optional<PlaceReview> findFirstByUserUserIdAndPlacePlaceIdOrderByCreatedAtDesc(
+      Long userId, Long placeId);
 
   // ===== Admin =====
 
