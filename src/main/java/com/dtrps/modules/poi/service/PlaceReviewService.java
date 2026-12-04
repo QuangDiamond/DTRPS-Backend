@@ -83,7 +83,12 @@ public class PlaceReviewService {
   @Transactional(readOnly = true)
   public PlaceReviewDtos.ReviewStatusResponse status(Long userId, Long placeId) {
     requirePlace(placeId);
-    return new PlaceReviewDtos.ReviewStatusResponse(canReview(userId, placeId));
+    PlaceReviewDtos.ReviewResponse myReview =
+        reviewRepository
+            .findFirstByUserUserIdAndPlacePlaceIdOrderByCreatedAtDesc(userId, placeId)
+            .map(this::toResponseWithImages)
+            .orElse(null);
+    return new PlaceReviewDtos.ReviewStatusResponse(canReview(userId, placeId), myReview);
   }
 
   @Transactional
@@ -155,6 +160,14 @@ public class PlaceReviewService {
     return reviews.stream()
         .map(review -> toResponse(review, imagesByReview.getOrDefault(review.getReviewId(), List.of())))
         .toList();
+  }
+
+  private PlaceReviewDtos.ReviewResponse toResponseWithImages(PlaceReview review) {
+    List<String> imageUrls =
+        imageRepository.findByReviewReviewIdOrderByCreatedAtAsc(review.getReviewId()).stream()
+            .map(PlaceReviewImage::getImageUrl)
+            .toList();
+    return toResponse(review, imageUrls);
   }
 
   private static PlaceReviewDtos.ReviewResponse toResponse(

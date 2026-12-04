@@ -27,7 +27,8 @@ public final class PlaceReviewDtos {
    * gửi — mỗi lần đi (kể cả đi lại) được đánh giá thêm một lần. Chưa từng đi, hoặc đã đánh giá đủ
    * số lần đã đi, thì {@code canReview = false} — chỉ xem được đánh giá, không viết thêm được.
    */
-  public record ReviewStatusResponse(boolean canReview) {}
+  /** {@code myReview}: đánh giá gần nhất của khách cho địa điểm này để xem lại, null nếu chưa có. */
+  public record ReviewStatusResponse(boolean canReview, ReviewResponse myReview) {}
 
   /** Báo cáo đánh giá của người khác. {@code OTHER} cần ghi chú. */
   public record ReportRequest(
