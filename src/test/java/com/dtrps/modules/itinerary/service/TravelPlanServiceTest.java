@@ -3,6 +3,7 @@ package com.dtrps.modules.itinerary.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
@@ -13,6 +14,7 @@ import static org.mockito.Mockito.when;
 import com.dtrps.exception.ApiException;
 import com.dtrps.modules.itinerary.dto.TravelPlanDtos;
 import com.dtrps.modules.itinerary.entity.TravelPlan;
+import com.dtrps.modules.itinerary.repository.ItineraryItemRepository;
 import com.dtrps.modules.itinerary.repository.ItineraryRepository;
 import com.dtrps.modules.itinerary.repository.ItinerarySummaryRepository;
 import com.dtrps.modules.itinerary.repository.PlanInterestRepository;
@@ -53,6 +55,7 @@ class TravelPlanServiceTest {
   @Mock private TravelPlanRepository planRepository;
   @Mock private PlanInterestRepository planInterestRepository;
   @Mock private ItineraryRepository itineraryRepository;
+  @Mock private ItineraryItemRepository itineraryItemRepository;
   @Mock private ItinerarySummaryRepository itinerarySummaryRepository;
   @Mock private PlanPlaceRepository planPlaceRepository;
   @Mock private PlacePriceRepository placePriceRepository;
@@ -73,6 +76,7 @@ class TravelPlanServiceTest {
             planRepository,
             planInterestRepository,
             itineraryRepository,
+            itineraryItemRepository,
             itinerarySummaryRepository,
             planPlaceRepository,
             placePriceRepository,
@@ -137,8 +141,13 @@ class TravelPlanServiceTest {
 
   private static TravelPlanDtos.UpdateRequest updateRequest(
       String destination, LocalDate start, LocalDate end, List<String> categoryCodes) {
+    return updateRequest("Tên mới", destination, start, end, categoryCodes);
+  }
+
+  private static TravelPlanDtos.UpdateRequest updateRequest(
+      String title, String destination, LocalDate start, LocalDate end, List<String> categoryCodes) {
     return new TravelPlanDtos.UpdateRequest(
-        "Tên mới", destination, start, end, null, null, null, null, categoryCodes, "PACKED");
+        title, destination, start, end, null, null, null, null, categoryCodes, "PACKED");
   }
 
   private static void assertApiError(Throwable thrown, HttpStatus status, String message) {
@@ -294,8 +303,8 @@ class TravelPlanServiceTest {
     }
 
     @Test
-    @DisplayName("Đã có lịch trình thì không cho đổi ngày")
-    void rejectsDateChangeWhenItineraryExists() {
+    @DisplayName("Đã có lịch trình thì không cho đổi điểm đến")
+    void rejectsDestinationChangeWhenItineraryExists() {
       givenOwnedPlan(plan("PLANNED"));
       when(itineraryRepository.existsByPlanPlanId(PLAN_ID)).thenReturn(true);
 
@@ -303,10 +312,76 @@ class TravelPlanServiceTest {
           catchThrowable(
               () ->
                   service.update(
-                      OWNER_ID, PLAN_ID, updateRequest("Đà Lạt", START, END.plusDays(1), null)));
+                      OWNER_ID, PLAN_ID, updateRequest("Nha Trang", START, END, null)));
 
       assertApiError(thrown, HttpStatus.CONFLICT, TravelPlanService.ITINERARY_LOCKS_TRIP);
       verify(planRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    @DisplayName("Đã có lịch trình thì không cho đổi tên")
+    void rejectsTitleChangeWhenItineraryExists() {
+      givenOwnedPlan(plan("PLANNED"));
+      when(itineraryRepository.existsByPlanPlanId(PLAN_ID)).thenReturn(true);
+
+      // Tên mặc định của helper ("Tên mới") khác tên gốc ("Đà Lạt cuối năm") của plan.
+      Throwable thrown =
+          catchThrowable(
+              () -> service.update(OWNER_ID, PLAN_ID, updateRequest("Đà Lạt", START, END, null)));
+
+      assertApiError(thrown, HttpStatus.CONFLICT, TravelPlanService.ITINERARY_LOCKS_TITLE);
+      verify(planRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    @DisplayName("Đã có lịch trình vẫn đổi được ngày nếu không cắt mất hoạt động đã có")
+    void allowsDateChangeWhenItineraryExistsAndNothingCutOff() {
+      givenOwnedPlan(plan("PLANNED"));
+      when(itineraryRepository.existsByPlanPlanId(PLAN_ID)).thenReturn(true);
+      when(planRepository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
+
+      // Dời cả 2 mốc, giữ nguyên số ngày — không đụng tới hoạt động đã có.
+      service.update(
+          OWNER_ID,
+          PLAN_ID,
+          updateRequest("Đà Lạt cuối năm", "Đà Lạt", START.plusDays(1), END.plusDays(1), null));
+
+      verify(itineraryItemRepository, never()).countItemsBeyondDay(anyLong(), anyInt());
+      verify(planRepository).saveAndFlush(any());
+    }
+
+    @Test
+    @DisplayName("Rút ngắn ngày mà ngày bị cắt đã có hoạt động thì bị chặn")
+    void rejectsDateShrinkWhenActivitiesBeyondNewRange() {
+      givenOwnedPlan(plan("PLANNED"));
+      when(itineraryRepository.existsByPlanPlanId(PLAN_ID)).thenReturn(true);
+      // Kế hoạch gốc 3 ngày (START..END), rút còn 1 ngày: ngày 2-3 còn hoạt động.
+      when(itineraryItemRepository.countItemsBeyondDay(PLAN_ID, 1)).thenReturn(2L);
+
+      Throwable thrown =
+          catchThrowable(
+              () ->
+                  service.update(
+                      OWNER_ID,
+                      PLAN_ID,
+                      updateRequest("Đà Lạt cuối năm", "Đà Lạt", START, START, null)));
+
+      assertApiError(thrown, HttpStatus.CONFLICT, TravelPlanService.ITINERARY_SHRINK_HAS_ACTIVITIES);
+      verify(planRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    @DisplayName("Rút ngắn ngày nhưng không có hoạt động nào bị cắt thì vẫn lưu được")
+    void allowsDateShrinkWhenNothingBeyondNewRange() {
+      givenOwnedPlan(plan("PLANNED"));
+      when(itineraryRepository.existsByPlanPlanId(PLAN_ID)).thenReturn(true);
+      when(itineraryItemRepository.countItemsBeyondDay(PLAN_ID, 1)).thenReturn(0L);
+      when(planRepository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
+
+      service.update(
+          OWNER_ID, PLAN_ID, updateRequest("Đà Lạt cuối năm", "Đà Lạt", START, START, null));
+
+      verify(planRepository).saveAndFlush(any());
     }
 
     @Test
@@ -315,8 +390,9 @@ class TravelPlanServiceTest {
       givenOwnedPlan(plan("PLANNED"));
       when(planRepository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
 
-      // Điểm đến có khoảng trắng thừa vẫn coi là không đổi
-      service.update(OWNER_ID, PLAN_ID, updateRequest(" Đà Lạt ", START, END, null));
+      // Tên, điểm đến (dù có khoảng trắng thừa) và ngày đều không đổi.
+      service.update(
+          OWNER_ID, PLAN_ID, updateRequest("Đà Lạt cuối năm", " Đà Lạt ", START, END, null));
 
       verify(itineraryRepository, never()).existsByPlanPlanId(anyLong());
       verify(planRepository).saveAndFlush(any());

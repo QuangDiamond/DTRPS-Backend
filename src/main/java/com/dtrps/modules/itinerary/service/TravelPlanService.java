@@ -6,6 +6,7 @@ import com.dtrps.modules.itinerary.dto.TravelPlanDtos;
 import com.dtrps.modules.itinerary.dto.TripRecommendationOptions;
 import com.dtrps.modules.itinerary.entity.TravelPlan;
 import com.dtrps.modules.itinerary.entity.PlanPlace;
+import com.dtrps.modules.itinerary.repository.ItineraryItemRepository;
 import com.dtrps.modules.itinerary.repository.ItineraryRepository;
 import com.dtrps.modules.itinerary.repository.ItinerarySummaryRepository;
 import com.dtrps.modules.itinerary.repository.PlanInterestRepository;
@@ -24,6 +25,7 @@ import com.dtrps.modules.user.repository.UserRepository;
 import com.dtrps.modules.weather.service.WeatherNotificationService;
 
 import java.math.BigDecimal;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -57,7 +59,14 @@ public class TravelPlanService {
             "Chỉ sửa được kế hoạch ở trạng thái Nháp hoặc Đã lên kế hoạch";
 
     static final String ITINERARY_LOCKS_TRIP =
-            "Kế hoạch đã có lịch trình nên không thể đổi điểm đến, ngày đi hoặc ngày về";
+            "Kế hoạch đã có lịch trình nên không thể đổi điểm đến";
+
+    static final String ITINERARY_LOCKS_TITLE =
+            "Kế hoạch đã có lịch trình nên không thể đổi tên";
+
+    static final String ITINERARY_SHRINK_HAS_ACTIVITIES =
+            "Lịch trình đã có hoạt động ở những ngày sẽ bị cắt bớt — hãy xóa các hoạt động đó "
+                    + "trước khi rút ngắn ngày đi/về";
 
     static final String NOT_DELETABLE =
             "Không thể xóa kế hoạch khi chuyến đi đang diễn ra";
@@ -74,6 +83,7 @@ public class TravelPlanService {
     private final TravelPlanRepository planRepository;
     private final PlanInterestRepository planInterestRepository;
     private final ItineraryRepository itineraryRepository;
+    private final ItineraryItemRepository itineraryItemRepository;
     private final ItinerarySummaryRepository itinerarySummaryRepository;
     private final PlanPlaceRepository planPlaceRepository;
     private final PlacePriceRepository placePriceRepository;
@@ -88,6 +98,7 @@ public class TravelPlanService {
             TravelPlanRepository planRepository,
             PlanInterestRepository planInterestRepository,
             ItineraryRepository itineraryRepository,
+            ItineraryItemRepository itineraryItemRepository,
             ItinerarySummaryRepository itinerarySummaryRepository,
             PlanPlaceRepository planPlaceRepository,
             PlacePriceRepository placePriceRepository,
@@ -101,6 +112,7 @@ public class TravelPlanService {
         this.planRepository = planRepository;
         this.planInterestRepository = planInterestRepository;
         this.itineraryRepository = itineraryRepository;
+        this.itineraryItemRepository = itineraryItemRepository;
         this.itinerarySummaryRepository = itinerarySummaryRepository;
         this.planPlaceRepository = planPlaceRepository;
         this.placePriceRepository = placePriceRepository;
@@ -192,27 +204,38 @@ public class TravelPlanService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "Hãy cập nhật danh sách tỉnh/thành cùng điểm đến.");
         }
 
-        // Nếu đã có itinerary thì không được thay đổi
-        // điểm đến hoặc ngày đi/ngày về.
-        boolean tripChanged =
-                !Objects.equals(
-                        plan.getDestination(),
-                        trimmed(request.destination()))
-                        || !Objects.equals(
-                        plan.getStartDate(),
-                        request.startDate())
-                        || !Objects.equals(
-                        plan.getEndDate(),
-                        request.endDate());
+        // Đã có lịch trình thì không được đổi điểm đến/tên; ngày đi-về đổi được, trừ khi rút ngắn
+        // mà cắt mất những ngày đã có hoạt động.
+        boolean destinationChanged =
+                !Objects.equals(plan.getDestination(), trimmed(request.destination()));
+        boolean titleChanged =
+                !Objects.equals(plan.getTitle(), trimmed(request.title()));
+        boolean datesChanged =
+                !Objects.equals(plan.getStartDate(), request.startDate())
+                        || !Objects.equals(plan.getEndDate(), request.endDate());
 
         boolean provincesChanged = request.recommendationOptions() != null
                 && !Objects.equals(plan.destinationKeys(), request.recommendationOptions().provinceCodes()
                         .stream().map(code -> code.toLowerCase(Locale.ROOT)).toList());
-        if ((tripChanged || provincesChanged)
-                && itineraryRepository.existsByPlanPlanId(planId)) {
-            throw new ApiException(
-                    HttpStatus.CONFLICT,
-                    ITINERARY_LOCKS_TRIP);
+
+        if (destinationChanged || titleChanged || provincesChanged || datesChanged) {
+            boolean hasItinerary = itineraryRepository.existsByPlanPlanId(planId);
+
+            if (hasItinerary && (destinationChanged || provincesChanged)) {
+                throw new ApiException(HttpStatus.CONFLICT, ITINERARY_LOCKS_TRIP);
+            }
+            if (hasItinerary && titleChanged) {
+                throw new ApiException(HttpStatus.CONFLICT, ITINERARY_LOCKS_TITLE);
+            }
+            if (hasItinerary && datesChanged) {
+                long oldDays = ChronoUnit.DAYS.between(plan.getStartDate(), plan.getEndDate()) + 1;
+                long newDays = ChronoUnit.DAYS.between(request.startDate(), request.endDate()) + 1;
+
+                if (newDays < oldDays
+                        && itineraryItemRepository.countItemsBeyondDay(planId, (int) newDays) > 0) {
+                    throw new ApiException(HttpStatus.CONFLICT, ITINERARY_SHRINK_HAS_ACTIVITIES);
+                }
+            }
         }
 
         applyFields(plan, request);
