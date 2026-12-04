@@ -128,7 +128,12 @@ public class ItineraryService {
         // lỗi không làm thay đổi ACTIVE hiện tại.
         // Luôn xếp đủ mọi địa điểm; chỗ chưa hợp lý được trả về dưới dạng cảnh báo.
         ItinerarySchedulingService.Schedule arranged =
-                scheduler.arrange(plan, chosen);
+                scheduler.arrange(
+                        plan,
+                        chosen,
+                        request.originLatitude(),
+                        request.originLongitude()
+                );
         List<List<ItinerarySchedulingService.Visit>> schedule = arranged.days();
 
         // Bước 3: Xác định version_number tiếp theo

@@ -24,7 +24,8 @@ public final class PlanPlaceDtos {
             Double latitude,
             Double longitude,
             boolean selected,
-            String source) {}
+            String source,
+            String transportSuggestion) {}
 
     public record SelectedResponse(Long planId, int count, List<PlaceResponse> places) {}
 }

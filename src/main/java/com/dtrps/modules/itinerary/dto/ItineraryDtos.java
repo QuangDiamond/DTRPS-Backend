@@ -13,8 +13,20 @@ public final class ItineraryDtos {
             @Size(max = 255)
             String title,
 
-            String notes
-    ) {}
+            String notes,
+
+            Double originLatitude,
+
+            Double originLongitude
+    ) {
+
+        public CreateRequest(
+                String title,
+                String notes
+        ) {
+            this(title, notes, null, null);
+        }
+    }
 
     // Dữ liệu một ngày trong lịch trình
     public record DayResponse(
