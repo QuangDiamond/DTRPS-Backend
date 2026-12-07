@@ -51,6 +51,10 @@ public interface BusinessListingRepository
   @EntityGraph(attributePaths = {"business", "place"})
   List<BusinessListing> findByPlacePlaceIdIn(Collection<Long> placeIds);
 
+  /** Tìm niêm yết sở hữu địa điểm (kèm chủ doanh nghiệp) để gửi thông báo khi có đánh giá mới */
+  @EntityGraph(attributePaths = {"business", "business.user"})
+  Optional<BusinessListing> findFirstByPlacePlaceId(Long placeId);
+
   /**
    * Địa điểm của đối tác đã xác minh tại một tỉnh/thành: niêm yết APPROVED, doanh nghiệp ACTIVE,
    * địa điểm ACTIVE. {@code destination} là tên hoặc mã tỉnh đã viết thường, bỏ khoảng trắng hai đầu.

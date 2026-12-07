@@ -3,6 +3,7 @@ package com.dtrps.modules.poi.service;
 import com.dtrps.common.PageResponse;
 import com.dtrps.exception.ApiException;
 import com.dtrps.modules.admin.service.AuditService;
+import com.dtrps.modules.businessowner.repository.BusinessListingRepository;
 import com.dtrps.modules.itinerary.entity.TravelPlan;
 import com.dtrps.modules.itinerary.entity.TripFeedback;
 import com.dtrps.modules.itinerary.repository.TripFeedbackRepository;
@@ -29,6 +30,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -58,6 +60,8 @@ public class AdminReviewService {
 
   /** Loại sự kiện realtime (FE lọc theo tiền tố) */
   public static final String EVENT_PLACE_REVIEW_CREATED = "PLACE_REVIEW_CREATED";
+  public static final String EVENT_PLACE_REVIEW_LOW_RATING = "PLACE_REVIEW_LOW_RATING";
+  public static final String EVENT_PARTNER_PLACE_REVIEWED = "PARTNER_PLACE_REVIEWED";
   public static final String EVENT_TRIP_FEEDBACK_CREATED = "TRIP_FEEDBACK_CREATED";
 
   static final String REVIEW_NOT_FOUND = "Không tìm thấy đánh giá";
@@ -74,8 +78,10 @@ public class AdminReviewService {
   private final ReviewReportResolver reportResolver;
   private final AuditService auditService;
   private final NotificationService notifications;
+  private final BusinessListingRepository listingRepository;
   private final Clock clock;
 
+  @Autowired
   public AdminReviewService(
       PlaceReviewRepository reviewRepository,
       PlaceReviewImageRepository imageRepository,
@@ -84,6 +90,7 @@ public class AdminReviewService {
       ReviewReportResolver reportResolver,
       AuditService auditService,
       NotificationService notifications,
+      BusinessListingRepository listingRepository,
       Clock clock) {
     this.reviewRepository = reviewRepository;
     this.imageRepository = imageRepository;
@@ -92,7 +99,29 @@ public class AdminReviewService {
     this.reportResolver = reportResolver;
     this.auditService = auditService;
     this.notifications = notifications;
+    this.listingRepository = listingRepository;
     this.clock = clock;
+  }
+
+  AdminReviewService(
+      PlaceReviewRepository reviewRepository,
+      PlaceReviewImageRepository imageRepository,
+      TripFeedbackRepository feedbackRepository,
+      PlaceReviewReportRepository reportRepository,
+      ReviewReportResolver reportResolver,
+      AuditService auditService,
+      NotificationService notifications,
+      Clock clock) {
+    this(
+        reviewRepository,
+        imageRepository,
+        feedbackRepository,
+        reportRepository,
+        reportResolver,
+        auditService,
+        notifications,
+        null,
+        clock);
   }
 
   // ===== Đánh giá địa điểm =====
@@ -279,15 +308,53 @@ public class AdminReviewService {
 
   // ===== Sự kiện realtime khi khách gửi đánh giá mới =====
 
-  /** Gọi trong transaction tạo đánh giá: danh sách của admin tự cập nhật sau khi commit. */
+  /** Gọi trong transaction tạo đánh giá: làm mới bảng admin, báo admin nếu 1-2 sao, báo chủ địa điểm đối tác. */
   public void placeReviewCreated(PlaceReview review) {
+    String placeName = review.getPlace().getName();
+    Long placeId = review.getPlace().getPlaceId();
+    Short rating = review.getRating();
+    Long reviewerId = review.getUser() == null ? null : review.getUser().getUserId();
+    Map<String, Object> data = reviewData(review);
+
     notifications.refreshAdmins(
         new Notice(
             EVENT_PLACE_REVIEW_CREATED,
             "Đánh giá địa điểm mới",
-            "Có đánh giá mới cho \"" + review.getPlace().getName() + "\".",
+            "Có đánh giá mới cho \"" + placeName + "\".",
             null,
-            reviewData(review)));
+            data));
+
+    if (rating != null && rating <= LOW_RATING) {
+      notifications.notifyAdmins(
+          new Notice(
+              EVENT_PLACE_REVIEW_LOW_RATING,
+              "Đánh giá " + rating + " sao mới",
+              "Địa điểm \"" + placeName + "\" vừa nhận đánh giá " + rating + " sao.",
+              "/admin/reviews?rating=low",
+              data),
+          reviewerId);
+    }
+
+    if (listingRepository != null && placeId != null) {
+      listingRepository
+          .findFirstByPlacePlaceId(placeId)
+          .map(listing -> listing.getBusiness().getUser().getUserId())
+          .filter(ownerId -> !ownerId.equals(reviewerId))
+          .ifPresent(
+              ownerId ->
+                  notifications.notifyUser(
+                      ownerId,
+                      new Notice(
+                          EVENT_PARTNER_PLACE_REVIEWED,
+                          "Địa điểm có đánh giá mới",
+                          "Địa điểm \""
+                              + placeName
+                              + "\" vừa nhận đánh giá "
+                              + (rating == null ? "" : rating + " sao ")
+                              + "từ du khách.",
+                          "/explore/" + placeId,
+                          data)));
+    }
   }
 
   public void tripFeedbackCreated(TripFeedback feedback) {
