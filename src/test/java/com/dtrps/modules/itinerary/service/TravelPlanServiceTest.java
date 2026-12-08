@@ -24,6 +24,7 @@ import com.dtrps.modules.itinerary.repository.TripDayProgressRepository;
 import com.dtrps.modules.itinerary.repository.TripProgressRepository;
 import com.dtrps.modules.poi.entity.PlaceCategory;
 import com.dtrps.modules.poi.repository.PlaceCategoryRepository;
+import com.dtrps.modules.poi.repository.PlaceImageRepository;
 import com.dtrps.modules.poi.repository.PlacePriceRepository;
 import com.dtrps.modules.user.entity.User;
 import com.dtrps.modules.user.repository.UserRepository;
@@ -59,6 +60,7 @@ class TravelPlanServiceTest {
   @Mock private ItinerarySummaryRepository itinerarySummaryRepository;
   @Mock private PlanPlaceRepository planPlaceRepository;
   @Mock private PlacePriceRepository placePriceRepository;
+  @Mock private PlaceImageRepository placeImageRepository;
   @Mock private TripDayProgressRepository tripDayProgressRepository;
   @Mock private TripProgressRepository tripProgressRepository;
   @Mock private UserRepository userRepository;
@@ -80,6 +82,7 @@ class TravelPlanServiceTest {
             itinerarySummaryRepository,
             planPlaceRepository,
             placePriceRepository,
+            placeImageRepository,
             tripDayProgressRepository,
             tripProgressRepository,
             userRepository,
