@@ -15,9 +15,11 @@ import com.dtrps.modules.itinerary.repository.TravelPlanRepository;
 import com.dtrps.modules.itinerary.repository.TripDayProgressRepository;
 import com.dtrps.modules.itinerary.repository.TripProgressRepository;
 import com.dtrps.modules.poi.entity.PlaceCategory;
+import com.dtrps.modules.poi.entity.PlaceImage;
 import com.dtrps.modules.poi.entity.PlacePrice;
 import com.dtrps.modules.poi.entity.Province;
 import com.dtrps.modules.poi.repository.PlaceCategoryRepository;
+import com.dtrps.modules.poi.repository.PlaceImageRepository;
 import com.dtrps.modules.poi.repository.PlacePriceRepository;
 import com.dtrps.modules.poi.repository.ProvinceRepository;
 import com.dtrps.modules.user.entity.User;
@@ -27,7 +29,9 @@ import com.dtrps.modules.weather.service.WeatherNotificationService;
 import java.math.BigDecimal;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -73,6 +77,9 @@ public class TravelPlanService {
 
     private static final int MAX_CODES = 50;
 
+    /** Số địa điểm tối đa lấy ảnh bìa cho dải ảnh tự chuyển ở danh sách kế hoạch. */
+    private static final int MAX_COVER_IMAGES = 5;
+
     private static final Set<String> EXPERIENCE_CODES = Set.of(
             "PURPOSE_RELAX", "PURPOSE_ADVENTURE", "PURPOSE_BOND", "PURPOSE_FUN", "PURPOSE_CULTURE", "PURPOSE_ROMANCE",
             "STYLE_QUIET", "STYLE_ACTIVE", "STYLE_FREE", "STYLE_PLANNED", "STYLE_COMFORT", "STYLE_LOCAL",
@@ -87,6 +94,7 @@ public class TravelPlanService {
     private final ItinerarySummaryRepository itinerarySummaryRepository;
     private final PlanPlaceRepository planPlaceRepository;
     private final PlacePriceRepository placePriceRepository;
+    private final PlaceImageRepository placeImageRepository;
     private final TripDayProgressRepository tripDayProgressRepository;
     private final TripProgressRepository tripProgressRepository;
     private final UserRepository userRepository;
@@ -102,6 +110,7 @@ public class TravelPlanService {
             ItinerarySummaryRepository itinerarySummaryRepository,
             PlanPlaceRepository planPlaceRepository,
             PlacePriceRepository placePriceRepository,
+            PlaceImageRepository placeImageRepository,
             TripDayProgressRepository tripDayProgressRepository,
             TripProgressRepository tripProgressRepository,
             UserRepository userRepository,
@@ -116,6 +125,7 @@ public class TravelPlanService {
         this.itinerarySummaryRepository = itinerarySummaryRepository;
         this.planPlaceRepository = planPlaceRepository;
         this.placePriceRepository = placePriceRepository;
+        this.placeImageRepository = placeImageRepository;
         this.tripDayProgressRepository = tripDayProgressRepository;
         this.tripProgressRepository = tripProgressRepository;
         this.userRepository = userRepository;
@@ -158,10 +168,13 @@ public class TravelPlanService {
     public List<TravelPlanDtos.PlanResponse> getMyPlans(
             Long userId) {
 
-        return planRepository
-                .findByUserUserIdOrderByCreatedAtDesc(userId)
-                .stream()
-                .map(this::toResponse)
+        List<TravelPlan> myPlans = planRepository.findByUserUserIdOrderByCreatedAtDesc(userId);
+
+        Map<Long, List<String>> imagesByPlan =
+                coverImagesByPlan(myPlans.stream().map(TravelPlan::getPlanId).toList());
+
+        return myPlans.stream()
+                .map(plan -> toResponse(plan, imagesByPlan.getOrDefault(plan.getPlanId(), List.of())))
                 .toList();
     }
 
@@ -672,6 +685,11 @@ public class TravelPlanService {
 
     private TravelPlanDtos.PlanResponse toResponse(
             TravelPlan plan) {
+        return toResponse(plan, coverImagesOf(plan.getPlanId()));
+    }
+
+    private TravelPlanDtos.PlanResponse toResponse(
+            TravelPlan plan, List<String> coverImageUrls) {
 
         List<String> categories =
                 plan.getCategoryCodes() == null
@@ -698,7 +716,59 @@ public class TravelPlanService {
                 plan.getExperiencePreferences() == null
                         ? List.of()
                         : List.copyOf(plan.getExperiencePreferences()),
-                estimatedCostOf(plan.getPlanId()), plan.getRecommendationOptions());
+                estimatedCostOf(plan.getPlanId()),
+                plan.getRecommendationOptions(),
+                coverImageUrls);
+    }
+
+    /** 1 kế hoạch: ảnh bìa của tối đa {@value #MAX_COVER_IMAGES} địa điểm ưu tiên cao nhất. */
+    private List<String> coverImagesOf(Long planId) {
+        return coverImagesByPlan(List.of(planId)).getOrDefault(planId, List.of());
+    }
+
+    /**
+     * Nhiều kế hoạch cùng lúc (vd danh sách "Chuyến đi của tôi") — chỉ 2 truy vấn bất kể số lượng
+     * kế hoạch, tránh N+1. Mỗi kế hoạch lấy ảnh bìa (hoặc ảnh đầu tiên) của tối đa
+     * {@value #MAX_COVER_IMAGES} địa điểm đã chọn, ưu tiên cao nhất trước.
+     */
+    private Map<Long, List<String>> coverImagesByPlan(Collection<Long> planIds) {
+        if (planIds.isEmpty()) {
+            return Map.of();
+        }
+
+        List<PlanPlace> selections =
+                planPlaceRepository.findByPlanPlanIdInOrderByPlanPlanIdAscPriorityDescPlanPlaceIdAsc(
+                        planIds);
+
+        // Mỗi kế hoạch chỉ giữ tối đa MAX_COVER_IMAGES địa điểm đầu (đã ưu tiên cao nhất trước).
+        Map<Long, List<Long>> placeIdsByPlan = new LinkedHashMap<>();
+        for (PlanPlace selection : selections) {
+            Long planId = selection.getPlan().getPlanId();
+            List<Long> placeIds = placeIdsByPlan.computeIfAbsent(planId, key -> new ArrayList<>());
+            if (placeIds.size() < MAX_COVER_IMAGES) {
+                placeIds.add(selection.getPlace().getPlaceId());
+            }
+        }
+
+        List<Long> allPlaceIds = placeIdsByPlan.values().stream().flatMap(List::stream).toList();
+        Map<Long, String> coverUrlByPlace =
+                placeImageRepository.findForPlaces(allPlaceIds).stream()
+                        .collect(
+                                Collectors.toMap(
+                                        image -> image.getPlace().getPlaceId(),
+                                        PlaceImage::getImageUrl,
+                                        (first, second) -> first));
+
+        Map<Long, List<String>> result = new LinkedHashMap<>();
+        placeIdsByPlan.forEach(
+                (planId, placeIds) ->
+                        result.put(
+                                planId,
+                                placeIds.stream()
+                                        .map(coverUrlByPlace::get)
+                                        .filter(Objects::nonNull)
+                                        .toList()));
+        return result;
     }
 
     /**

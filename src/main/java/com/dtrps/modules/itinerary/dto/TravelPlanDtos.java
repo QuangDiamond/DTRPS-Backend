@@ -146,5 +146,9 @@ public final class TravelPlanDtos {
             // Tổng chi phí Backend tính từ lịch trình ACTIVE (tổng estimated_cost các hoạt động);
             // null nếu kế hoạch chưa có lịch trình. Khác với budget (ngân sách người dùng tự nhập).
             BigDecimal estimatedCost,
-            TripRecommendationOptions recommendationOptions) {}
+            TripRecommendationOptions recommendationOptions,
+
+            // Ảnh bìa của tối đa 5 địa điểm đã chọn (ưu tiên cao nhất trước), để FE hiện dải ảnh
+            // tự chuyển. Rỗng nếu kế hoạch chưa chọn địa điểm nào có ảnh.
+            List<String> coverImageUrls) {}
 }
