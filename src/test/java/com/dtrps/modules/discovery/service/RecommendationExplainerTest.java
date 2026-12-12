@@ -29,7 +29,7 @@ class RecommendationExplainerTest {
   private static ScoredCandidate scored(BigDecimal price, double budgetScore, boolean strenuous) {
     Candidate c = new Candidate(1L, "Chùa Hương", "Xã Hương Sơn", "scenicSpot", Set.of("scenicSpot", "heritage"),
         "TICKET", price, 20.6, 105.7, 0.52, strenuous, CHUA_HUONG);
-    return new ScoredCandidate(c, 0.78, new ScoreBreakdown(0.77, 1.0, budgetScore, 1.0), false);
+    return new ScoredCandidate(c, 0.78, new ScoreBreakdown(0.77, 1.0, budgetScore, null, 1.0), false);
   }
 
   @Test

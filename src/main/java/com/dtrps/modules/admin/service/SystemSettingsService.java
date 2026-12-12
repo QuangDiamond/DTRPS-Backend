@@ -5,6 +5,8 @@ import com.dtrps.modules.admin.dto.SettingsDtos.AnnouncementSettings;
 import com.dtrps.modules.admin.dto.SettingsDtos.GeneralSettings;
 import com.dtrps.modules.admin.dto.SettingsDtos.PublicAnnouncement;
 import com.dtrps.modules.admin.dto.SettingsDtos.PublicLimits;
+import com.dtrps.modules.admin.dto.SettingsDtos.RecommendationSettings;
+import com.dtrps.modules.admin.dto.SettingsDtos.RecommendationWeights;
 import com.dtrps.modules.admin.dto.SettingsDtos.RuleSettings;
 import com.dtrps.modules.admin.dto.SettingsDtos.SectionMeta;
 import com.dtrps.modules.admin.dto.SettingsDtos.SettingsView;
@@ -18,6 +20,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -50,6 +53,7 @@ public class SystemSettingsService {
   static final String MAX_IMAGE_MB = "rules.max_image_mb";
   static final String RENEWAL_NOTICE_DAYS = "rules.renewal_notice_days";
   static final String PAYMENT_LINK_MINUTES = "rules.payment_link_minutes";
+  static final String RECOMMENDATION_WEIGHTS = "recommendation.weights";
   // announcement
   static final String BANNER_ENABLED = "announcement.enabled";
   static final String BANNER_MESSAGE = "announcement.message";
@@ -164,7 +168,9 @@ public class SystemSettingsService {
         meta(rows, RULE_KEYS),
         announcement(),
         meta(rows, BANNER_KEYS),
-        announcementState(announcement(), clock.instant()));
+        announcementState(announcement(), clock.instant()),
+        recommendationSettings(),
+        meta(rows, List.of(RECOMMENDATION_WEIGHTS)));
   }
 
   @Transactional
@@ -192,6 +198,41 @@ public class SystemSettingsService {
     values.put(PAYMENT_LINK_MINUTES, String.valueOf(request.paymentLinkMinutes()));
     save(adminId, "rules", values);
     return view();
+  }
+
+  public RecommendationSettings recommendationSettings() {
+    String[] rows = value(RECOMMENDATION_WEIGHTS).split(";", -1);
+    if (rows.length != 3) return RecommendationSettings.DEFAULTS;
+    try {
+      return new RecommendationSettings(readWeights(rows[0]), readWeights(rows[1]), readWeights(rows[2]));
+    } catch (IllegalArgumentException invalid) {
+      return RecommendationSettings.DEFAULTS;
+    }
+  }
+
+  @Transactional
+  public SettingsView saveRecommendation(Long adminId, RecommendationSettings request) {
+    if (!request.balanced().validTotal() || !request.place().validTotal() || !request.budget().validTotal()) {
+      throw badRequest("Tổng trọng số của mỗi chế độ phải bằng 100%.");
+    }
+    String encoded = String.join(";", encodeWeights(request.balanced()), encodeWeights(request.place()),
+        encodeWeights(request.budget()));
+    save(adminId, "recommendation", Map.of(RECOMMENDATION_WEIGHTS, encoded));
+    return view();
+  }
+
+  private static String encodeWeights(RecommendationWeights weights) {
+    return "%d,%d,%d,%d".formatted(weights.semantic(), weights.category(), weights.budget(), weights.rating());
+  }
+
+  private static RecommendationWeights readWeights(String row) {
+    int[] values = Arrays.stream(row.split(",", -1)).mapToInt(Integer::parseInt).toArray();
+    if (values.length != 4 || Arrays.stream(values).anyMatch(value -> value < 0 || value > 100)) {
+      throw new IllegalArgumentException("Invalid stored recommendation weights");
+    }
+    var weights = new RecommendationWeights(values[0], values[1], values[2], values[3]);
+    if (!weights.validTotal()) throw new IllegalArgumentException("Invalid stored recommendation weights total");
+    return weights;
   }
 
   @Transactional

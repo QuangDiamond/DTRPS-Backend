@@ -1,5 +1,6 @@
 package com.dtrps.modules.admin.dto;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -46,6 +47,32 @@ public final class SettingsDtos {
           @Max(value = 60, message = "Link thanh toán hết hạn sau 5 đến 60 phút")
           Integer paymentLinkMinutes) {}
 
+  public record RecommendationWeights(
+      @NotNull @Min(0) @Max(100) Integer semantic,
+      @NotNull @Min(0) @Max(100) Integer category,
+      @NotNull @Min(0) @Max(100) Integer budget,
+      @NotNull @Min(0) @Max(100) Integer rating) {
+    public boolean validTotal() {
+      return semantic + category + budget + rating == 100;
+    }
+  }
+
+  public record RecommendationSettings(
+      @Valid @NotNull RecommendationWeights balanced,
+      @Valid @NotNull RecommendationWeights place,
+      @Valid @NotNull RecommendationWeights budget) {
+    public static final RecommendationSettings DEFAULTS = new RecommendationSettings(
+        new RecommendationWeights(48, 16, 16, 20),
+        new RecommendationWeights(56, 16, 8, 20),
+        new RecommendationWeights(28, 12, 40, 20));
+
+    public RecommendationWeights weightsFor(String priority) {
+      if ("PLACE".equals(priority)) return place;
+      if ("BUDGET".equals(priority)) return budget;
+      return balanced;
+    }
+  }
+
   public record AnnouncementSettings(
       boolean enabled,
       @Size(max = 300, message = "Nội dung thông báo tối đa 300 ký tự") String message,
@@ -71,7 +98,9 @@ public final class SettingsDtos {
       AnnouncementSettings announcement,
       SectionMeta announcementMeta,
       /* OFF, SCHEDULED, LIVE, ENDED */
-      String announcementState) {}
+      String announcementState,
+      RecommendationSettings recommendation,
+      SectionMeta recommendationMeta) {}
 
   /** The banner as travellers / partners see it; {@code version} changes on every save. */
   public record PublicAnnouncement(

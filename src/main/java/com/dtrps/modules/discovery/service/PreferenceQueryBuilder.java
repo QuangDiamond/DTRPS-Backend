@@ -93,9 +93,10 @@ public class PreferenceQueryBuilder {
         }
 
         Set<String> needs = new LinkedHashSet<>(profile.specialNeeds());
-        if (profile.options() != null && profile.options().dining() != null) {
+        if (profile.options() != null
+                && (profile.options().diningStyles() != null || profile.options().dining() != null)) {
             needs.remove("vegetarian");
-            if ("VEGETARIAN".equals(profile.options().dining())) needs.add("vegetarian");
+            if (profile.options().selectedDiningStyles().equals(List.of("VEGETARIAN"))) needs.add("vegetarian");
         }
         appendPhrases(text, " Yêu cầu đặc biệt: ", List.copyOf(needs), SPECIAL_NEED_PHRASES);
 

@@ -6,6 +6,7 @@ import com.dtrps.modules.admin.dto.AuditDtos.AuditLogItem;
 import com.dtrps.modules.admin.dto.IntegrationDtos.IntegrationStatus;
 import com.dtrps.modules.admin.dto.SettingsDtos.AnnouncementSettings;
 import com.dtrps.modules.admin.dto.SettingsDtos.GeneralSettings;
+import com.dtrps.modules.admin.dto.SettingsDtos.RecommendationSettings;
 import com.dtrps.modules.admin.dto.SettingsDtos.RuleSettings;
 import com.dtrps.modules.admin.dto.SettingsDtos.SettingsView;
 import com.dtrps.modules.admin.service.AuditLogQueryService;
@@ -77,6 +78,13 @@ public class AdminSystemController {
   public SettingsView saveRules(
       @AuthenticationPrincipal Jwt jwt, @Valid @RequestBody RuleSettings request) {
     return settings.saveRules(CurrentUser.id(jwt), request);
+  }
+
+  @PutMapping("/settings/recommendation")
+  @Operation(summary = "Lưu trọng số gợi ý địa điểm")
+  public SettingsView saveRecommendation(
+      @AuthenticationPrincipal Jwt jwt, @Valid @RequestBody RecommendationSettings request) {
+    return settings.saveRecommendation(CurrentUser.id(jwt), request);
   }
 
   @PutMapping("/settings/announcement")

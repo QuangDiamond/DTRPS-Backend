@@ -14,6 +14,8 @@ import static org.mockito.Mockito.verify;
 import com.dtrps.exception.ApiException;
 import com.dtrps.modules.admin.dto.SettingsDtos.AnnouncementSettings;
 import com.dtrps.modules.admin.dto.SettingsDtos.GeneralSettings;
+import com.dtrps.modules.admin.dto.SettingsDtos.RecommendationSettings;
+import com.dtrps.modules.admin.dto.SettingsDtos.RecommendationWeights;
 import com.dtrps.modules.admin.dto.SettingsDtos.RuleSettings;
 import com.dtrps.modules.admin.dto.SettingsDtos.SettingsView;
 import com.dtrps.modules.admin.dto.SettingsDtos.SiteInfo;
@@ -217,6 +219,34 @@ class SystemSettingsServiceTest {
 
       assertThat(view.general().supportPhone()).isEqualTo("19001234");
     }
+  }
+
+  @Test
+  void savesRecommendationWeightsAndReturnsThemFromSettings() {
+    var defaults = RecommendationSettings.DEFAULTS;
+    assertThat(service.view().recommendation()).isEqualTo(defaults);
+    var custom = new RecommendationSettings(defaults.balanced(), defaults.place(),
+        new RecommendationWeights(10, 15, 35, 40));
+
+    var view = service.saveRecommendation(ADMIN_ID, custom);
+
+    assertThat(view.recommendation()).isEqualTo(custom);
+    assertThat(service.recommendationSettings().weightsFor("BUDGET")).isEqualTo(custom.budget());
+    assertThat(view.recommendationMeta().updatedBy()).isEqualTo("Nam Admin");
+    verify(auditService).record(eq(ADMIN_ID), eq("SETTINGS_UPDATED"), eq("system_settings"),
+        isNull(), anyString());
+  }
+
+  @Test
+  void rejectsRecommendationWeightTotalsOtherThan100() {
+    var defaults = RecommendationSettings.DEFAULTS;
+    var invalid = new RecommendationSettings(new RecommendationWeights(10, 10, 10, 10),
+        defaults.place(), defaults.budget());
+
+    var error = catchThrowableOfType(() -> service.saveRecommendation(ADMIN_ID, invalid), ApiException.class);
+
+    assertThat(error.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+    verify(repository, never()).save(any(SystemSetting.class));
   }
 
   @Nested

@@ -14,12 +14,15 @@ import com.dtrps.modules.discovery.service
     .PlaceScorer.ScoredCandidate;
 import com.dtrps.modules.poi.entity.PlaceImage;
 import com.dtrps.modules.poi.repository.PlaceImageRepository;
+import com.dtrps.modules.poi.repository.PlaceReviewRepository;
+import com.dtrps.modules.admin.service.SystemSettingsService;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -30,6 +33,18 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class RecommendationService {
+    private static final Map<String, List<String>> DINING_KEYWORDS = Map.of(
+        "VEGETARIAN", List.of("món chay", "ăn chay", "thuần chay", "nhà hàng chay", "quán chay"),
+        "LOCAL", List.of("ẩm thực địa phương", "món địa phương", "đặc sản", "món truyền thống",
+            "phở bò", "bún chả", "mì quảng", "cơm tấm", "bánh xèo", "bún bò", "cao lầu"),
+        "INTERNATIONAL", List.of("ẩm thực quốc tế", "món quốc tế", "món âu", "ẩm thực âu",
+            "ẩm thực nhật", "ẩm thực hàn", "ẩm thực thái", "ẩm thực trung hoa",
+            "món nhật", "món hàn", "món thái", "sushi", "ramen", "pasta", "pizza", "steak"),
+        "SEAFOOD", List.of("hải sản", "seafood", "tôm hùm", "cua biển", "mực nướng", "hàu nướng"),
+        "BUFFET", List.of("buffet", "ăn tự chọn"),
+        "FAST_FOOD", List.of("đồ ăn nhanh", "thức ăn nhanh", "fast food", "burger", "gà rán", "pizza", "hot dog"),
+        "PASTRIES", List.of("bánh ngọt", "bánh kem", "tiệm bánh", "tiệm patisserie",
+            "patisserie", "pastry", "croissant", "macaron", "cheesecake", "cupcake"));
 
     private static final Logger log =
         LoggerFactory.getLogger(RecommendationService.class);
@@ -42,6 +57,8 @@ public class RecommendationService {
     private final PlaceScorer scorer;
     private final RecommendationExplainer explainer;
     private final PlaceImageRepository images;
+    private final PlaceReviewRepository reviews;
+    private final SystemSettingsService settings;
 
     public RecommendationService(
             PlanProfileResolver profileResolver,
@@ -50,7 +67,9 @@ public class RecommendationService {
             RecommendationCandidateRepository candidates,
             PlaceScorer scorer,
             RecommendationExplainer explainer,
-            PlaceImageRepository images) {
+            PlaceImageRepository images,
+            PlaceReviewRepository reviews,
+            SystemSettingsService settings) {
 
         this.profileResolver = profileResolver;
         this.queryBuilder = queryBuilder;
@@ -59,6 +78,8 @@ public class RecommendationService {
         this.scorer = scorer;
         this.explainer = explainer;
         this.images = images;
+        this.reviews = reviews;
+        this.settings = settings;
     }
 
     public RecommendationResponse recommend(
@@ -81,56 +102,24 @@ public class RecommendationService {
 
         int needed = profile.days() * perDay;
 
-        // 3. Dựng câu truy vấn ngữ nghĩa.
-        String queryText = queryBuilder.build(profile);
-
+        String priority = profile.options() == null ? null : profile.options().priority();
+        var weights = settings.recommendationSettings().weightsFor(priority);
         boolean degraded = false;
         List<String> warnings = new ArrayList<>();
-
-        List<Candidate> availableCandidates;
-
-        // 4. OpenAI + PostgreSQL Cosine Similarity.
-        try {
-            float[] queryVector =
-                embeddingGateway.embed(queryText);
-
-            availableCandidates =
-                profile.options() != null
-                    ? candidates.findTripCandidates(planId, userId, profile.options().provinceCodes(), queryVector)
-                    : candidates.findCandidates(
-                    profile.planId(),
-                    userId,
-                    profile.destination(),
-                    profile.lodgingCodes(),
-                    queryVector
-                );
-
-        } catch (ApiException ex) {
-
-            // Chỉ fallback nếu Gateway AI không hoạt động.
-            // Không che giấu lỗi SQL hoặc lỗi lập trình.
-            degraded = true;
-
-            log.warn(
-                "AI embedding unavailable for planId={}",
-                planId
-            );
-
-            warnings.add(
-                "Dịch vụ AI tạm thời không khả dụng. "
-                + "Kết quả được xếp hạng theo loại hình và ngân sách."
-            );
-
-            availableCandidates =
-                profile.options() != null
-                    ? candidates.findTripCandidates(planId, userId, profile.options().provinceCodes(), null)
-                    : candidates.findRuleOnlyCandidates(
-                    profile.planId(),
-                    userId,
-                    profile.destination(),
-                    profile.lodgingCodes()
-                );
+        float[] queryVector = null;
+        if (weights.semantic() > 0) {
+            String queryText = queryBuilder.build(profile);
+            try {
+                queryVector = embeddingGateway.embed(queryText);
+            } catch (ApiException ex) {
+                degraded = true;
+                log.warn("AI embedding unavailable for planId={}", planId);
+                warnings.add(
+                    "Dịch vụ AI tạm thời không khả dụng. "
+                    + "Kết quả được xếp hạng theo các tiêu chí còn dữ liệu: loại hình, ngân sách và sao đánh giá.");
+            }
         }
+        List<Candidate> availableCandidates = findCandidates(userId, profile, queryVector);
 
         // 5. Loại Bar & Pub khi đi cùng trẻ nhỏ (yêu cầu đặc biệt "kids" hoặc hình thức "Gia đình").
         if (profile.withKids()) {
@@ -140,8 +129,9 @@ public class RecommendationService {
         }
 
         if (profile.options() != null) {
+            List<String> diningStyles = profile.options().selectedDiningStyles();
             availableCandidates = availableCandidates.stream()
-                .filter(candidate -> matchesTripPreferences(candidate, profile))
+                .filter(candidate -> matchesTripPreferences(candidate, profile, diningStyles))
                 .toList();
         }
         int available = availableCandidates.size();
@@ -149,8 +139,16 @@ public class RecommendationService {
         // 6. Weighted Scoring.
         List<ScoredCandidate> scored = new ArrayList<>();
 
+        Map<Long, Double> ratings = new HashMap<>();
+        if (!availableCandidates.isEmpty() && weights.rating() > 0) {
+            List<Long> reviewPlaceIds = availableCandidates.stream().map(Candidate::placeId).toList();
+            for (Object[] row : reviews.ratingsFor(reviewPlaceIds)) {
+                ratings.put((Long) row[0], ((Number) row[1]).doubleValue());
+            }
+        }
+
         for (Candidate candidate : availableCandidates) {
-            scored.add(scorer.score(candidate, profile));
+            scored.add(scorer.score(candidate, profile, weights, ratings.get(candidate.placeId())));
         }
 
         scored.sort(
@@ -246,15 +244,31 @@ public class RecommendationService {
         );
     }
 
-    private boolean matchesTripPreferences(Candidate candidate, PlanProfile profile) {
+    private List<Candidate> findCandidates(Long userId, PlanProfile profile, float[] queryVector) {
+        if (profile.options() != null) {
+            return candidates.findTripCandidates(
+                profile.planId(), userId, profile.options().provinceCodes(), queryVector);
+        }
+        return queryVector == null
+            ? candidates.findRuleOnlyCandidates(
+                profile.planId(), userId, profile.destination(), profile.lodgingCodes())
+            : candidates.findCandidates(
+                profile.planId(), userId, profile.destination(), profile.lodgingCodes(), queryVector);
+    }
+
+    private boolean matchesTripPreferences(Candidate candidate, PlanProfile profile, List<String> diningStyles) {
         var options = profile.options();
         if ("lodging".equals(candidate.categoryGroup()) && !options.lodgingCodes().isEmpty()) {
             return options.lodgingCodes().stream().anyMatch(code -> hasCategory(candidate, code));
         }
-        if ("fnb".equals(candidate.categoryGroup()) && "VEGETARIAN".equals(options.dining())) {
-            String text = (candidate.name() + " " + candidate.description()).toLowerCase(java.util.Locale.ROOT);
-            return text.contains("món chay") || text.contains("ăn chay")
-                || text.contains("thuần chay") || text.contains("nhà hàng chay") || text.contains("quán chay");
+        if ("fnb".equals(candidate.categoryGroup()) && !diningStyles.isEmpty()) {
+            if (diningStyles.contains("LOCAL") && hasCategory(candidate, "localEatery")) {
+                return true;
+            }
+            String text = (candidate.name() + " " + candidate.description()).toLowerCase(Locale.ROOT);
+            return diningStyles.stream()
+                .flatMap(style -> DINING_KEYWORDS.getOrDefault(style, List.of()).stream())
+                .anyMatch(text::contains);
         }
         return true;
     }

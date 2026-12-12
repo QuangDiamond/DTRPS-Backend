@@ -1,6 +1,7 @@
 
 package com.dtrps.modules.discovery.service;
 
+import com.dtrps.modules.admin.dto.SettingsDtos.RecommendationWeights;
 import com.dtrps.modules.discovery.repository.RecommendationCandidateRepository.Candidate;
 import com.dtrps.modules.discovery.service.PlanProfileResolver.PlanProfile;
 import java.math.BigDecimal;
@@ -14,10 +15,6 @@ import org.springframework.stereotype.Component;
 @Component
 public class PlaceScorer {
 
-    private static final double SEMANTIC_WEIGHT = 0.60;
-    private static final double CATEGORY_WEIGHT = 0.20;
-    private static final double BUDGET_WEIGHT = 0.20;
-
     // Cosine thực tế giữa câu nhu cầu và mô tả địa điểm nằm khoảng 0,28–0,55
     // (text-embedding-3-small, văn bản tiếng Việt), nên quy đổi 0,25 → 0 và 0,60 → 1.
     private static final double COSINE_LOW = 0.25;
@@ -29,7 +26,9 @@ public class PlaceScorer {
 
     public ScoredCandidate score(
             Candidate candidate,
-            PlanProfile profile) {
+            PlanProfile profile,
+            RecommendationWeights weights,
+            Double averageRating) {
 
         Objects.requireNonNull(candidate, "candidate không được null");
         Objects.requireNonNull(profile, "profile không được null");
@@ -47,18 +46,18 @@ public class PlaceScorer {
                   )
                 : null;
 
-        // OpenAI lỗi hoặc thiếu vector:
-        // chỉ dùng Category + Budget và chuẩn hóa lại trọng số.
-        boolean degraded = semantic == null;
-
-        String priority = profile.options() == null ? null : profile.options().priority();
-        double semanticWeight = "PLACE".equals(priority) ? 0.70 : "BUDGET".equals(priority) ? 0.35 : SEMANTIC_WEIGHT;
-        double categoryWeight = "BUDGET".equals(priority) ? 0.15 : CATEGORY_WEIGHT;
-        double budgetWeight = "PLACE".equals(priority) ? 0.10 : "BUDGET".equals(priority) ? 0.50 : BUDGET_WEIGHT;
-        double total = degraded
-            ? (categoryWeight * category + budgetWeight * budget)
-                / (categoryWeight + budgetWeight)
-            : semanticWeight * semantic + categoryWeight * category + budgetWeight * budget;
+        Double rating = averageRating == null ? null : clamp(averageRating / 5.0);
+        int availableWeight = weights.category() + weights.budget();
+        double weightedScore = category * weights.category() + budget * weights.budget();
+        if (semantic != null) {
+            availableWeight += weights.semantic();
+            weightedScore += semantic * weights.semantic();
+        }
+        if (rating != null) {
+            availableWeight += weights.rating();
+            weightedScore += rating * weights.rating();
+        }
+        double total = availableWeight == 0 ? NEUTRAL : weightedScore / availableWeight;
 
         double adjustment =
             profile.limitedMobility() && candidate.strenuous() ? MOBILITY_PENALTY : 1.0;
@@ -71,9 +70,10 @@ public class PlaceScorer {
                 semantic == null ? null : round4(semantic),
                 round4(category),
                 round4(budget),
+                rating == null ? null : round4(rating),
                 adjustment
             ),
-            degraded
+            semantic == null
         );
     }
 
@@ -202,6 +202,7 @@ private double budgetScore(
         Double semanticScore,
         double categoryScore,
         double budgetScore,
+        Double ratingScore,
         /** Hệ số điều chỉnh theo yêu cầu đặc biệt (1 = không đổi, 0,8 = trừ 20%). */
         double adjustment
     ) {}

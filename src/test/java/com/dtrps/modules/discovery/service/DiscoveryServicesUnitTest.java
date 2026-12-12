@@ -31,6 +31,9 @@ import com.dtrps.modules.poi.entity.PlaceCategory;
 import com.dtrps.modules.poi.entity.PlaceImage;
 import com.dtrps.modules.poi.repository.PlaceImageRepository;
 import com.dtrps.modules.poi.repository.PlaceReviewRepository;
+import com.dtrps.modules.admin.dto.SettingsDtos.RecommendationSettings;
+import com.dtrps.modules.admin.service.SystemSettingsService;
+import com.dtrps.modules.poi.repository.PlaceReviewRepository;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
@@ -78,6 +81,12 @@ class DiscoveryServicesUnitTest {
         "Địa điểm du lịch nổi bật tại Đà Nẵng");
   }
 
+  private SystemSettingsService defaultSettings() {
+    var settings = mock(SystemSettingsService.class);
+    when(settings.recommendationSettings()).thenReturn(RecommendationSettings.DEFAULTS);
+    return settings;
+  }
+
   @Test
   void recommend_normalFlow_ranksCandidatesAndWarnsWhenShort() {
     var resolver = mock(PlanProfileResolver.class);
@@ -95,14 +104,14 @@ class DiscoveryServicesUnitTest {
     when(queryBuilder.build(prof)).thenReturn("Đà Nẵng danh lam thắng cảnh");
     when(gateway.embed(any())).thenReturn(new float[] {0.1f, 0.2f});
     when(repo.findCandidates(eq(10L), eq(1L), eq("Đà Nẵng"), anyList(), any())).thenReturn(List.of(c1, c2));
-    when(scorer.score(c1, prof))
-        .thenReturn(new ScoredCandidate(c1, 0.72, new ScoreBreakdown(0.7, 0.8, 1.0, 1.0), false));
-    when(scorer.score(c2, prof))
-        .thenReturn(new ScoredCandidate(c2, 0.91, new ScoreBreakdown(0.9, 1.0, 1.0, 1.0), false));
+    when(scorer.score(c1, prof, RecommendationSettings.DEFAULTS.balanced(), null))
+        .thenReturn(new ScoredCandidate(c1, 0.72, new ScoreBreakdown(0.7, 0.8, 1.0, null, 1.0), false));
+    when(scorer.score(c2, prof, RecommendationSettings.DEFAULTS.balanced(), null))
+        .thenReturn(new ScoredCandidate(c2, 0.91, new ScoreBreakdown(0.9, 1.0, 1.0, null, 1.0), false));
     when(images.findForPlaces(anyCollection())).thenReturn(List.of());
 
     var service =
-        new RecommendationService(resolver, queryBuilder, gateway, repo, scorer, explainer, images);
+        new RecommendationService(resolver, queryBuilder, gateway, repo, scorer, explainer, images, mock(PlaceReviewRepository.class), defaultSettings());
     var res = service.recommend(1L, 10L);
 
     assertThat(res.degraded()).isFalse();
@@ -127,7 +136,7 @@ class DiscoveryServicesUnitTest {
             mock(RecommendationCandidateRepository.class),
             mock(PlaceScorer.class),
             new RecommendationExplainer(),
-            mock(PlaceImageRepository.class));
+            mock(PlaceImageRepository.class), mock(PlaceReviewRepository.class), mock(SystemSettingsService.class));
 
     assertThatThrownBy(() -> service.recommend(1L, 10L))
         .isInstanceOf(ApiException.class)
@@ -147,7 +156,7 @@ class DiscoveryServicesUnitTest {
             mock(RecommendationCandidateRepository.class),
             mock(PlaceScorer.class),
             new RecommendationExplainer(),
-            mock(PlaceImageRepository.class));
+            mock(PlaceImageRepository.class), mock(PlaceReviewRepository.class), mock(SystemSettingsService.class));
 
     assertThatThrownBy(() -> service.recommend(1L, 10L))
         .isInstanceOf(ApiException.class)
@@ -170,13 +179,13 @@ class DiscoveryServicesUnitTest {
     when(gateway.embed(any()))
         .thenThrow(new ApiException(HttpStatus.BAD_GATEWAY, "OpenAI unavailable"));
     when(repo.findRuleOnlyCandidates(eq(10L), eq(1L), eq("Đà Nẵng"), anyList())).thenReturn(List.of(c1));
-    when(scorer.score(c1, prof))
-        .thenReturn(new ScoredCandidate(c1, 0.75, new ScoreBreakdown(0.0, 1.0, 1.0, 1.0), false));
+    when(scorer.score(c1, prof, RecommendationSettings.DEFAULTS.balanced(), null))
+        .thenReturn(new ScoredCandidate(c1, 0.75, new ScoreBreakdown(0.0, 1.0, 1.0, null, 1.0), false));
     when(images.findForPlaces(anyCollection())).thenReturn(List.of());
 
     var service =
         new RecommendationService(
-            resolver, queryBuilder, gateway, repo, scorer, new RecommendationExplainer(), images);
+            resolver, queryBuilder, gateway, repo, scorer, new RecommendationExplainer(), images, mock(PlaceReviewRepository.class), defaultSettings());
     var res = service.recommend(1L, 10L);
 
     assertThat(res.degraded()).isTrue();
@@ -202,13 +211,13 @@ class DiscoveryServicesUnitTest {
     when(gateway.embed(any())).thenReturn(new float[] {0.1f});
     when(repo.findCandidates(eq(10L), eq(1L), eq("Đà Nẵng"), anyList(), any()))
         .thenReturn(List.of(bar, park));
-    when(scorer.score(park, prof))
-        .thenReturn(new ScoredCandidate(park, 0.85, new ScoreBreakdown(0.8, 1.0, 1.0, 1.0), false));
+    when(scorer.score(park, prof, RecommendationSettings.DEFAULTS.balanced(), null))
+        .thenReturn(new ScoredCandidate(park, 0.85, new ScoreBreakdown(0.8, 1.0, 1.0, null, 1.0), false));
     when(images.findForPlaces(anyCollection())).thenReturn(List.of());
 
     var service =
         new RecommendationService(
-            resolver, queryBuilder, gateway, repo, scorer, new RecommendationExplainer(), images);
+            resolver, queryBuilder, gateway, repo, scorer, new RecommendationExplainer(), images, mock(PlaceReviewRepository.class), defaultSettings());
     var res = service.recommend(1L, 10L);
 
     assertThat(res.needed()).isEqualTo(6);
