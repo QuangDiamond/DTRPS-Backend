@@ -37,6 +37,12 @@ public interface AdvertisementRepository
   List<Advertisement> findBySubscriptionSubscriptionIdAndStatusIn(
       Long subscriptionId, Collection<String> statuses);
 
+  /** Quảng cáo đã từng bị admin gỡ (còn lý do gỡ) trong đăng ký này, mới nhất trước */
+  @EntityGraph(attributePaths = {"listing"})
+  List<Advertisement>
+      findBySubscriptionSubscriptionIdAndSuspendReasonIsNotNullOrderByAdvertisementIdDesc(
+          Long subscriptionId);
+
   /** [subscriptionId, số lượt đang dùng] */
   @Query(
       "select a.subscription.subscriptionId, count(a) from Advertisement a"

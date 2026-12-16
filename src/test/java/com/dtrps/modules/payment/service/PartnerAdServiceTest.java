@@ -607,5 +607,84 @@ class PartnerAdServiceTest {
       assertThat(e.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
       assertThat(e.getMessage()).isEqualTo("Không tìm thấy địa điểm");
     }
+
+    @Test
+    @DisplayName("DEF-006 Chọn lại địa điểm đã từng bị admin gỡ trong gói → 409, giữ nguyên gói hiện tại")
+    void reselectingPreviouslySuspended_conflict() {
+      Advertisement activeOther = new Advertisement();
+      activeOther.setListing(listing(2, "APPROVED", "ACTIVE"));
+      activeOther.setStatus("PUBLISHED");
+      when(advertisements.findBySubscriptionSubscriptionIdAndStatusIn(
+              20L, AdSubscriptionOps.SLOT_STATUSES))
+          .thenReturn(List.of(activeOther));
+
+      Advertisement pastSuspended = new Advertisement();
+      pastSuspended.setListing(listing(1, "APPROVED", "ACTIVE"));
+      pastSuspended.setStatus("EXPIRED");
+      pastSuspended.setSuspendReason("Ảnh sai sự thật");
+      when(advertisements
+              .findBySubscriptionSubscriptionIdAndSuspendReasonIsNotNullOrderByAdvertisementIdDesc(
+                  20L))
+          .thenReturn(List.of(pastSuspended));
+
+      ApiException e = error(() -> service.saveSlots(PARTNER_ID, List.of(1L)));
+
+      assertThat(e.getStatus()).isEqualTo(HttpStatus.CONFLICT);
+      assertThat(e.getMessage())
+          .isEqualTo(
+              "\"Địa điểm 1\": Quảng cáo của địa điểm này đã bị quản trị viên gỡ, không thể chọn lại trong gói hiện tại");
+      verify(advertisements, never()).save(any());
+      assertThat(activeOther.getStatus()).isEqualTo("PUBLISHED");
+    }
+
+    @Test
+    @DisplayName("Bỏ chọn quảng cáo SUSPENDED chưa có suspendReason → EXPIRED kèm lý do mặc định")
+    void droppingSuspendedWithBlankReason_setsFallbackReason() {
+      Advertisement suspended = new Advertisement();
+      suspended.setListing(listing(1, "APPROVED", "ACTIVE"));
+      suspended.setStatus("SUSPENDED");
+      suspended.setSuspendReason(null);
+      when(advertisements.findBySubscriptionSubscriptionIdAndStatusIn(
+              20L, AdSubscriptionOps.SLOT_STATUSES))
+          .thenReturn(List.of(suspended));
+
+      service.saveSlots(PARTNER_ID, List.of(2L));
+
+      assertThat(suspended.getStatus()).isEqualTo("EXPIRED");
+      assertThat(suspended.getSuspendReason()).isEqualTo("Quảng cáo đã bị quản trị viên gỡ");
+      assertThat(savedAds(1).get(0).getListing().getListingId()).isEqualTo(2L);
+    }
+
+    @Test
+    @DisplayName("slots() khoá địa điểm đã từng bị admin gỡ và trả lý do cho FE")
+    void slots_previouslySuspendedIsLockedWithReason() {
+      when(subscriptions.findFirstByBusinessBusinessIdAndStatus(BUSINESS_ID, "ACTIVE"))
+          .thenReturn(Optional.of(subscription));
+      when(advertisements.findBySubscriptionSubscriptionIdAndStatusIn(
+              20L, AdSubscriptionOps.SLOT_STATUSES))
+          .thenReturn(List.of());
+      Advertisement pastSuspended = new Advertisement();
+      pastSuspended.setListing(listing(1, "APPROVED", "ACTIVE"));
+      pastSuspended.setStatus("EXPIRED");
+      pastSuspended.setSuspendReason("Ảnh sai sự thật");
+      when(advertisements
+              .findBySubscriptionSubscriptionIdAndSuspendReasonIsNotNullOrderByAdvertisementIdDesc(
+                  20L))
+          .thenReturn(List.of(pastSuspended));
+
+      AdDtos.SlotsResponse response = service.slots(PARTNER_ID);
+
+      AdDtos.SlotPlace place1 =
+          response.places().stream()
+              .filter(p -> p.listingId().equals(1L))
+              .findFirst()
+              .orElseThrow();
+      assertThat(place1.selected()).isFalse();
+      assertThat(place1.suspended()).isTrue();
+      assertThat(place1.suspendReason()).isEqualTo("Ảnh sai sự thật");
+      assertThat(place1.eligible()).isFalse();
+      assertThat(place1.ineligibleReason())
+          .isEqualTo("Quảng cáo đã bị quản trị viên gỡ trong gói này");
+    }
   }
 }

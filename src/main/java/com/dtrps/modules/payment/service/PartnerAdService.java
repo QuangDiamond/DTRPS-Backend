@@ -27,6 +27,7 @@ import com.dtrps.modules.poi.repository.PlaceImageRepository;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -391,6 +392,8 @@ public class PartnerAdService {
         subscriptions.findFirstByBusinessBusinessIdAndStatus(business.getBusinessId(), ACTIVE);
     Map<Long, Advertisement> current =
         active.map(item -> currentAds(item.getSubscriptionId())).orElse(Map.of());
+    Map<Long, Advertisement> suspended =
+        active.map(item -> suspendedAds(item.getSubscriptionId())).orElse(Map.of());
     List<BusinessListing> mine = listings.findByBusinessUserUserIdOrderByListingIdDesc(userId);
     Map<Long, String> covers = covers(mine);
     List<AdDtos.SlotPlace> places =
@@ -399,7 +402,22 @@ public class PartnerAdService {
                 listing -> {
                   Place place = listing.getPlace();
                   Advertisement ad = current.get(listing.getListingId());
-                  String reason = ineligibleReason(listing);
+                  Advertisement pastSuspended =
+                      ad == null ? suspended.get(listing.getListingId()) : null;
+                  String baseReason = ineligibleReason(listing);
+                  boolean isSuspended =
+                      (ad != null && SUSPENDED.equals(ad.getStatus())) || pastSuspended != null;
+                  String suspendReason =
+                      ad != null
+                          ? ad.getSuspendReason()
+                          : (pastSuspended == null ? null : pastSuspended.getSuspendReason());
+                  boolean eligible = baseReason == null && pastSuspended == null;
+                  String reason =
+                      baseReason != null
+                          ? baseReason
+                          : (pastSuspended != null
+                              ? "Quảng cáo đã bị quản trị viên gỡ trong gói này"
+                              : null);
                   return new AdDtos.SlotPlace(
                       listing.getListingId(),
                       place.getPlaceId(),
@@ -407,11 +425,11 @@ public class PartnerAdService {
                       place.getAddress(),
                       place.getProvince() == null ? null : place.getProvince().getName(),
                       covers.get(place.getPlaceId()),
-                      reason == null,
+                      eligible,
                       reason,
                       ad != null,
-                      ad != null && SUSPENDED.equals(ad.getStatus()),
-                      ad == null ? null : ad.getSuspendReason());
+                      isSuspended,
+                      suspendReason);
                 })
             .toList();
     return new AdDtos.SlotsResponse(active.map(Subscription::getMaxPlaces).orElse(0), places);
@@ -436,18 +454,12 @@ public class PartnerAdService {
 
     Instant now = clock.instant();
     Map<Long, Advertisement> current = currentAds(subscription.getSubscriptionId());
-    current.forEach(
-        (listingId, ad) -> {
-          if (!wanted.contains(listingId)) {
-            ad.setStatus("EXPIRED");
-            ad.setEndAt(now);
-          }
-        });
-    advertisements.flush();
-
+    Map<Long, Advertisement> suspended = suspendedAds(subscription.getSubscriptionId());
     Map<Long, BusinessListing> mine =
         listings.findByBusinessUserUserIdOrderByListingIdDesc(userId).stream()
             .collect(Collectors.toMap(BusinessListing::getListingId, Function.identity()));
+
+    List<BusinessListing> toCreate = new ArrayList<>();
     for (Long listingId : wanted) {
       if (current.containsKey(listingId)) {
         continue;
@@ -456,11 +468,38 @@ public class PartnerAdService {
       if (listing == null) {
         throw new ApiException(HttpStatus.NOT_FOUND, "Không tìm thấy địa điểm");
       }
+      if (suspended.containsKey(listingId)) {
+        throw new ApiException(
+            HttpStatus.CONFLICT,
+            "\""
+                + listing.getPlace().getName()
+                + "\": Quảng cáo của địa điểm này đã bị quản trị viên gỡ, không thể chọn lại trong gói hiện tại");
+      }
       String reason = ineligibleReason(listing);
       if (reason != null) {
         throw new ApiException(
             HttpStatus.CONFLICT, "\"" + listing.getPlace().getName() + "\": " + reason);
       }
+      toCreate.add(listing);
+    }
+
+    current.forEach(
+        (listingId, ad) -> {
+          if (!wanted.contains(listingId)) {
+            if (SUSPENDED.equals(ad.getStatus())
+                && (ad.getSuspendReason() == null || ad.getSuspendReason().isBlank())) {
+              ad.setSuspendReason("Quảng cáo đã bị quản trị viên gỡ");
+            }
+            ad.setStatus("EXPIRED");
+            ad.setEndAt(
+                ad.getStartAt() != null && !now.isAfter(ad.getStartAt())
+                    ? ad.getStartAt().plusNanos(1_000)
+                    : now);
+          }
+        });
+    advertisements.flush();
+
+    for (BusinessListing listing : toCreate) {
       Advertisement ad = new Advertisement();
       ad.setListing(listing);
       ad.setSubscription(subscription);
@@ -494,6 +533,17 @@ public class PartnerAdService {
             subscriptionId, AdSubscriptionOps.SLOT_STATUSES)
         .stream()
         .collect(Collectors.toMap(ad -> ad.getListing().getListingId(), Function.identity()));
+  }
+
+  private Map<Long, Advertisement> suspendedAds(Long subscriptionId) {
+    Map<Long, Advertisement> result = new HashMap<>();
+    for (Advertisement ad :
+        advertisements
+            .findBySubscriptionSubscriptionIdAndSuspendReasonIsNotNullOrderByAdvertisementIdDesc(
+                subscriptionId)) {
+      result.putIfAbsent(ad.getListing().getListingId(), ad);
+    }
+    return result;
   }
 
   private long usedSlots(Subscription subscription) {
