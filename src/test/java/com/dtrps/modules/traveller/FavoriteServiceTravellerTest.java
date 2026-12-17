@@ -244,4 +244,30 @@ class FavoriteServiceTravellerTest {
         assertThat(result.items().getFirst().id())
                 .isEqualTo(21L);
     }
+
+    // UTC0xx: Dia diem chua duoc duyet (DRAFT) khong duoc them vao yeu thich
+    @Test
+    @DisplayName("UTC0xx - Place not public yet (DRAFT) → 404, favorite not saved")
+    void addFavorite_draftPlace_rejected() {
+
+        Place draft = testPlace();
+        draft.setStatus("DRAFT");
+
+        when(favoriteRepository
+                .existsByUserUserIdAndPlacePlaceId(10L, 21L))
+                .thenReturn(false);
+
+        when(placeRepository.findById(21L))
+                .thenReturn(Optional.of(draft));
+
+        org.mockito.Mockito.lenient()
+                .when(userRepository.getReferenceById(10L))
+                .thenReturn(new User());
+
+        assertThatThrownBy(() -> service.add(10L, 21L))
+                .isInstanceOf(ApiException.class);
+
+        verify(favoriteRepository, never())
+                .save(any(Favorite.class));
+    }
 }

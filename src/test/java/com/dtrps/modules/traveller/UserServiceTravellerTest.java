@@ -214,4 +214,24 @@ class UserServiceTravellerTest {
 
         verify(userRepository).findById(10L);
     }
+
+    // UTC0xx: Ho ten " A " qua duoc @Size(min = 2) nhung sau khi trim chi con 1 ky tu
+    @Test
+    @DisplayName("UTC0xx - Name \" A \" passes validation but becomes \"A\" (1 char) after trim → must be rejected")
+    void updateProfile_nameTooShortAfterTrim_rejected() {
+
+        UpdateProfileRequest request = new UpdateProfileRequest(" A ", null, null, null);
+
+        assertThat(jakarta.validation.Validation.buildDefaultValidatorFactory()
+                .getValidator()
+                .validate(request))
+                .isEmpty();
+
+        org.mockito.Mockito.lenient()
+                .when(userRepository.findById(10L))
+                .thenReturn(Optional.of(testUser()));
+
+        assertThatThrownBy(() -> service.updateProfile(10L, request))
+                .isInstanceOf(ApiException.class);
+    }
 }

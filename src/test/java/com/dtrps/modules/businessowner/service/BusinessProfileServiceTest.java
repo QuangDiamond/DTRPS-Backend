@@ -193,6 +193,16 @@ class BusinessProfileServiceTest {
       assertThat(e.getMessage())
           .isEqualTo("Hồ sơ doanh nghiệp đang bị khóa, vui lòng liên hệ quản trị viên");
     }
+
+    @Test
+    @DisplayName("UTC0xx Approved (ACTIVE) profile changes tax code → back to PENDING for re-review")
+    void active_taxCodeChanged_needsReview() {
+      profile.setStatus("ACTIVE");
+
+      service.updateOwn(OWNER_ID, request("0309999999"));
+
+      assertThat(profile.getStatus()).isEqualTo("PENDING");
+    }
   }
 
   @Nested

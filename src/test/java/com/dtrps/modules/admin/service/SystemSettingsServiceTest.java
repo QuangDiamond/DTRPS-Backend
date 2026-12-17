@@ -402,5 +402,24 @@ class SystemSettingsServiceTest {
 
       assertThat(service.siteInfo().announcement()).isNull();
     }
+
+    @Test
+    @DisplayName("UTC0xx Banner saved again with only the level changed → version must change")
+    void levelChanged_versionChanges() {
+      banner(true, null, NOW.plus(Duration.ofHours(3)));
+      long before = service.siteInfo().announcement().version();
+
+      service.saveAnnouncement(
+          ADMIN_ID,
+          new AnnouncementSettings(
+              true,
+              "Hệ thống bảo trì lúc 22h",
+              "CRITICAL",
+              "ALL",
+              null,
+              NOW.plus(Duration.ofHours(3))));
+
+      assertThat(service.siteInfo().announcement().version()).isNotEqualTo(before);
+    }
   }
 }

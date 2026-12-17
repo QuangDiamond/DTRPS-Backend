@@ -227,6 +227,21 @@ class TravelPlanServiceTest {
 
       assertApiError(thrown, HttpStatus.BAD_REQUEST, TravelPlanService.INVALID_DATES);
     }
+
+    @Test
+    @DisplayName("UTC0xx Chuyến đi 61 ngày → 400, hệ thống chỉ hỗ trợ chuyến 1–60 ngày")
+    void rejectsTripLongerThan60Days() {
+      when(userRepository.findById(OWNER_ID)).thenReturn(Optional.of(owner));
+      TravelPlanDtos.CreateRequest tooLong =
+          new TravelPlanDtos.CreateRequest(
+              "A", "B", START, START.plusDays(60), null, null, null, null, null, null);
+
+      Throwable thrown = catchThrowable(() -> service.create(OWNER_ID, tooLong));
+
+      assertThat(thrown).isInstanceOf(ApiException.class);
+      assertThat(((ApiException) thrown).getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+      verify(planRepository, never()).saveAndFlush(any());
+    }
   }
 
   // ------------------------------------------------------------ xem
@@ -288,6 +303,26 @@ class TravelPlanServiceTest {
       assertThat(response.status()).isEqualTo("PLANNED");
       assertThat(response.categoryCodes()).containsExactly("heritage");
       verifyNoInteractions(planInterestRepository);
+    }
+
+    @Test
+    @DisplayName("UTC0xx Admin đã tắt loại hình 'beach'; kế hoạch cũ có 'beach' vẫn phải sửa được")
+    void keepsCategoryTurnedOffByAdminOnExistingPlan() {
+      TravelPlan planned = plan("PLANNED");
+      planned.setCategoryCodes(new ArrayList<>(List.of("beach")));
+      givenOwnedPlan(planned);
+      givenActiveCategories("heritage"); // "beach" đã bị admin chuyển INACTIVE
+      org.mockito.Mockito.lenient()
+          .when(planRepository.saveAndFlush(any()))
+          .thenAnswer(inv -> inv.getArgument(0));
+
+      Throwable thrown =
+          catchThrowable(
+              () ->
+                  service.update(
+                      OWNER_ID, PLAN_ID, updateRequest("Đà Lạt", START, END, List.of("beach"))));
+
+      assertThat(thrown).isNull();
     }
 
     @Test

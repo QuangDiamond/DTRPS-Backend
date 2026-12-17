@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -606,6 +607,32 @@ class PartnerAdServiceTest {
 
       assertThat(e.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
       assertThat(e.getMessage()).isEqualTo("Không tìm thấy địa điểm");
+    }
+
+    @Test
+    @DisplayName("UTC0xx Quảng cáo bị admin gỡ: bỏ chọn rồi chọn lại → không được tự bật lại")
+    void suspended_deselectThenReselect_mustNotRepublish() {
+      Advertisement suspended = new Advertisement();
+      suspended.setListing(listing(1, "APPROVED", "ACTIVE"));
+      suspended.setStatus("SUSPENDED");
+      when(advertisements.findBySubscriptionSubscriptionIdAndStatusIn(
+              20L, AdSubscriptionOps.SLOT_STATUSES))
+          .thenReturn(List.of(suspended));
+
+      // Bước 1: bỏ chọn địa điểm 1 (đang bị admin gỡ)
+      service.saveSlots(PARTNER_ID, List.of(2L));
+
+      // Bước 2: quảng cáo cũ đã EXPIRED nên không còn chiếm lượt; chọn lại địa điểm 1
+      when(advertisements.findBySubscriptionSubscriptionIdAndStatusIn(
+              20L, AdSubscriptionOps.SLOT_STATUSES))
+          .thenReturn(List.of());
+      error(() -> service.saveSlots(PARTNER_ID, List.of(1L, 2L)));
+
+      ArgumentCaptor<Advertisement> captor = ArgumentCaptor.forClass(Advertisement.class);
+      verify(advertisements, atLeastOnce()).save(captor.capture());
+      assertThat(captor.getAllValues())
+          .noneMatch(
+              ad -> ad.getListing().getListingId() == 1L && "PUBLISHED".equals(ad.getStatus()));
     }
   }
 }

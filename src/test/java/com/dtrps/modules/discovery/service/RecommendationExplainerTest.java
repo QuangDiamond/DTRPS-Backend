@@ -57,4 +57,18 @@ class RecommendationExplainerTest {
     assertThat(why.cautions()).anyMatch(c -> c.contains("leo dốc"));
     assertThat(why.cautions()).anyMatch(c -> c.contains("1.200.000"));
   }
+
+  @Test
+  void doesNotClaimSuitabilityWhenDescriptionSaysNotSuitable() {
+    // Mô tả nói rõ KHÔNG phù hợp người lớn tuổi / trẻ nhỏ → không được đưa ra lý do "Phù hợp..."
+    String desc = "Đường lên đỉnh rất dốc, nhiều bậc đá, không phù hợp cho người lớn tuổi và trẻ nhỏ.";
+    Candidate c = new Candidate(2L, "Đỉnh núi (đường bộ)", "Sa Pa", "scenicSpot", Set.of("scenicSpot"),
+        "TICKET", null, 22.3, 103.8, 0.52, true, desc);
+    ScoredCandidate s = new ScoredCandidate(c, 0.6, new ScoreBreakdown(0.6, 1.0, 1.0, null, 1.0), false);
+
+    var why = explainer.explain(s, profile(List.of(), Set.of("elderly", "kids"), "Gia đình"));
+
+    assertThat(why.reasons())
+        .doesNotContain("Phù hợp người lớn tuổi", "Phù hợp với trẻ nhỏ", "Phù hợp cho gia đình có trẻ nhỏ");
+  }
 }

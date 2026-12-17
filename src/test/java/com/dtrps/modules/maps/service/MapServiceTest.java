@@ -120,4 +120,12 @@ class MapServiceTest {
     assertThat(e.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
     assertThat(e.getMessage()).isEqualTo("Không tìm được đường đi giữa hai điểm");
   }
+
+  @Test
+  @DisplayName("UTC0xx plainText: \"&amp;lt;\" in an instruction is decoded once → \"&lt;\", not \"<\"")
+  void plainText_decodesAmpersandEntitiesOnlyOnce() {
+    String html = "Đi vào hẻm &amp;lt;số 5&amp;gt;";
+
+    assertThat(MapService.plainText(html)).isEqualTo("Đi vào hẻm &lt;số 5&gt;");
+  }
 }

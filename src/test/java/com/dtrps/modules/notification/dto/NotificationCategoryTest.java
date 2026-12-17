@@ -53,4 +53,10 @@ class NotificationCategoryTest {
     assertThat(NotificationCategory.of("TRIP_WEATHER_SEVERE"))
         .isEqualTo(NotificationCategory.WEATHER);
   }
+
+  @Test
+  void adPaymentReviewIsAnAdsNotificationNotAReview() {
+    // "Giao dịch cần kiểm tra" (AdPaymentResultService.flagForReview) là thông báo quảng cáo/thanh toán
+    assertThat(NotificationCategory.of("AD_PAYMENT_REVIEW")).isEqualTo(NotificationCategory.ADS);
+  }
 }

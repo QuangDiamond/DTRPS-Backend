@@ -115,6 +115,18 @@ class OtpServiceTest {
           .isEqualTo("Bạn đã yêu cầu quá nhiều mã, vui lòng thử lại sau một lúc");
       verify(otps, never()).save(any());
     }
+
+    @Test
+    @DisplayName("UTC0xx Code sent 59.5 seconds ago → still 429 (must wait the full 60s)")
+    void almostSixtySeconds_stillTooSoon() {
+      pending("123456", NOW.minusMillis(59_500));
+
+      ApiException e = error(() -> service.send(EMAIL, "A", REGISTER, true));
+
+      assertThat(e).isNotNull();
+      assertThat(e.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+      assertThat(e.getMessage()).isEqualTo("Vui lòng chờ 1 giây trước khi gửi lại mã");
+    }
   }
 
   @Nested
@@ -176,6 +188,19 @@ class OtpServiceTest {
 
       assertThat(e.getMessage())
           .isEqualTo("Bạn đã nhập sai quá nhiều lần, vui lòng gửi lại mã mới");
+    }
+
+    @Test
+    @DisplayName("UTC0xx Code already verified → second verify rejected, first ticket still valid")
+    void alreadyVerified_secondVerifyRejected() {
+      EmailOtp otp = pending("123456", NOW.minusSeconds(120));
+      String first = service.verify(EMAIL, "123456", REGISTER);
+
+      ApiException e = error(() -> service.verify(EMAIL, "123456", REGISTER));
+
+      assertThat(e).isNotNull();
+      assertThat(e.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+      assertThat(otp.getTicketHash()).isEqualTo(OtpService.hash(first));
     }
   }
 
