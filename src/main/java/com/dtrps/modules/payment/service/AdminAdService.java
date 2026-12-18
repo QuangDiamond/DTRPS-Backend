@@ -16,6 +16,8 @@ import com.dtrps.modules.payment.repository.AdPackageRepository;
 import com.dtrps.modules.payment.repository.PaymentIssueRepository;
 import com.dtrps.modules.payment.repository.PaymentRepository;
 import com.dtrps.modules.payment.repository.SubscriptionRepository;
+import com.dtrps.modules.poi.entity.PlaceImage;
+import com.dtrps.modules.poi.repository.PlaceImageRepository;
 import com.dtrps.modules.user.repository.UserRepository;
 import jakarta.persistence.criteria.JoinType;
 import java.time.Clock;
@@ -39,10 +41,14 @@ import org.springframework.transaction.annotation.Transactional;
 public class AdminAdService {
   private static final ZoneId VIETNAM = ZoneId.of("Asia/Ho_Chi_Minh");
   private static final String ACTIVE = "ACTIVE";
+  private static final String APPROVED = "APPROVED";
+  private static final String PENDING = "PENDING";
+  private static final String REJECTED = "REJECTED";
   private static final String SUCCESS = "SUCCESS";
   private static final String SUSPENDED = "SUSPENDED";
   private static final String PUBLISHED = "PUBLISHED";
   private static final String PARTNER_ADS = "/partner/ads";
+  private static final String ADMIN_ADS = "/admin/payments?tab=advertisements";
 
   /** gatewayStatus của đơn admin kích hoạt tay từ phiếu sự cố; cũng là giá trị lọc gói */
   private static final String MANUAL = "MANUAL";
@@ -52,6 +58,7 @@ public class AdminAdService {
   private final PaymentIssueRepository issues;
   private final SubscriptionRepository subscriptions;
   private final AdvertisementRepository advertisements;
+  private final PlaceImageRepository images;
   private final UserRepository users;
   private final AdSubscriptionOps subscriptionOps;
   private final AuditService auditService;
@@ -64,6 +71,7 @@ public class AdminAdService {
       PaymentIssueRepository issues,
       SubscriptionRepository subscriptions,
       AdvertisementRepository advertisements,
+      PlaceImageRepository images,
       UserRepository users,
       AdSubscriptionOps subscriptionOps,
       AuditService auditService,
@@ -74,6 +82,7 @@ public class AdminAdService {
     this.issues = issues;
     this.subscriptions = subscriptions;
     this.advertisements = advertisements;
+    this.images = images;
     this.users = users;
     this.subscriptionOps = subscriptionOps;
     this.auditService = auditService;
@@ -163,7 +172,8 @@ public class AdminAdService {
         payments.countByStatus(SUCCESS),
         payments.countByStatus("PENDING"),
         payments.countByNeedsReviewTrue(),
-        issues.countByStatus("OPEN"));
+        issues.countByStatus("OPEN"),
+        advertisements.countByStatus(PENDING));
   }
 
   @Transactional(readOnly = true)
@@ -423,7 +433,81 @@ public class AdminAdService {
     if (hasText(status)) {
       spec = spec.and((root, query, cb) -> cb.equal(root.get("status"), status));
     }
-    return PageResponse.from(advertisements.findAll(spec, pageable).map(AdminAdService::toAdminAd));
+    Page<Advertisement> page = advertisements.findAll(spec, pageable);
+    List<Long> placeIds =
+        page.getContent().stream()
+            .map(ad -> ad.getListing().getPlace().getPlaceId())
+            .distinct()
+            .toList();
+    Map<Long, String> covers = new HashMap<>();
+    if (!placeIds.isEmpty()) {
+      for (PlaceImage image : images.findForPlaces(placeIds)) {
+        covers.putIfAbsent(image.getPlace().getPlaceId(), image.getImageUrl());
+      }
+    }
+    return PageResponse.from(
+        page.map(ad -> toAdminAd(ad, covers.get(ad.getListing().getPlace().getPlaceId()))));
+  }
+
+  @Transactional
+  public AdDtos.AdminAdvertisement approveAd(Long adminId, Long id) {
+    Advertisement ad =
+        advertisements
+            .findWithDetailsByAdvertisementId(id)
+            .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Không tìm thấy quảng cáo"));
+    if (!PENDING.equals(ad.getStatus())) {
+      throw new ApiException(HttpStatus.CONFLICT, "Quảng cáo không ở trạng thái chờ duyệt");
+    }
+    if (!ACTIVE.equals(ad.getSubscription().getStatus())) {
+      throw new ApiException(HttpStatus.CONFLICT, "Gói của quảng cáo này không còn hoạt động");
+    }
+    if (!APPROVED.equals(ad.getListing().getStatus())
+        || !ACTIVE.equals(ad.getListing().getPlace().getStatus())) {
+      throw new ApiException(HttpStatus.CONFLICT, "Địa điểm không còn đủ điều kiện quảng cáo");
+    }
+    ad.setStatus(PUBLISHED);
+    ad.setSuspendReason(null);
+    auditService.record(adminId, "AD_APPROVED", "advertisements", id);
+    String place = ad.getListing().getPlace().getName();
+    notifications.notifyUser(
+        ad.getListing().getBusiness().getUser().getUserId(),
+        new Notice(
+            "AD_APPROVED",
+            "Banner quảng cáo đã được duyệt",
+            "Quảng cáo cho \"" + place + "\" đã bắt đầu hiển thị trên trang chủ.",
+            PARTNER_ADS,
+            Map.of("advertisementId", id)));
+    notifications.refreshAdmins(
+        new Notice("AD_APPROVED", "", "", ADMIN_ADS, Map.of("advertisementId", id)));
+    notifications.refreshEveryone(
+        new Notice("AD_FEATURED_CHANGED", "", "", "/", Map.of("advertisementId", id)));
+    return toAdminAd(ad, coverOf(ad.getListing().getPlace().getPlaceId()));
+  }
+
+  @Transactional
+  public AdDtos.AdminAdvertisement rejectAd(Long adminId, Long id, String reason) {
+    Advertisement ad =
+        advertisements
+            .findWithDetailsByAdvertisementId(id)
+            .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Không tìm thấy quảng cáo"));
+    if (!PENDING.equals(ad.getStatus())) {
+      throw new ApiException(HttpStatus.CONFLICT, "Quảng cáo không ở trạng thái chờ duyệt");
+    }
+    ad.setStatus(REJECTED);
+    ad.setSuspendReason(reason.trim());
+    auditService.record(adminId, "AD_REJECTED", "advertisements", id, reason.trim());
+    String place = ad.getListing().getPlace().getName();
+    notifications.notifyUser(
+        ad.getListing().getBusiness().getUser().getUserId(),
+        new Notice(
+            "AD_REJECTED",
+            "Banner quảng cáo bị từ chối",
+            "\"" + place + "\". Lý do: " + reason.trim(),
+            PARTNER_ADS,
+            Map.of("advertisementId", id)));
+    notifications.refreshAdmins(
+        new Notice("AD_REJECTED", "", "", ADMIN_ADS, Map.of("advertisementId", id)));
+    return toAdminAd(ad, coverOf(ad.getListing().getPlace().getPlaceId()));
   }
 
   @Transactional
@@ -446,18 +530,28 @@ public class AdminAdService {
     auditService.record(
         adminId, hiding ? "AD_SUSPENDED" : "AD_RESTORED", "advertisements", id, reason.trim());
     String place = ad.getListing().getPlace().getName();
+    String eventType = hiding ? "AD_SUSPENDED" : "AD_RESTORED";
     notifications.notifyUser(
         ad.getListing().getBusiness().getUser().getUserId(),
         new Notice(
-            hiding ? "AD_SUSPENDED" : "AD_RESTORED",
+            eventType,
             hiding ? "Quảng cáo đã bị gỡ" : "Quảng cáo đã được bật lại",
             "\"" + place + "\". Lý do: " + reason.trim(),
             PARTNER_ADS,
             Map.of("advertisementId", id)));
-    return toAdminAd(ad);
+    notifications.refreshAdmins(
+        new Notice(eventType, "", "", ADMIN_ADS, Map.of("advertisementId", id)));
+    notifications.refreshEveryone(
+        new Notice("AD_FEATURED_CHANGED", "", "", "/", Map.of("advertisementId", id)));
+    return toAdminAd(ad, coverOf(ad.getListing().getPlace().getPlaceId()));
   }
 
-  private static AdDtos.AdminAdvertisement toAdminAd(Advertisement ad) {
+  private String coverOf(Long placeId) {
+    List<PlaceImage> found = images.findForPlaces(List.of(placeId));
+    return found.isEmpty() ? null : found.get(0).getImageUrl();
+  }
+
+  private static AdDtos.AdminAdvertisement toAdminAd(Advertisement ad, String coverUrl) {
     return new AdDtos.AdminAdvertisement(
         ad.getAdvertisementId(),
         ad.getListing().getPlace().getPlaceId(),
@@ -468,7 +562,9 @@ public class AdminAdService {
         ad.getStatus(),
         ad.getSuspendReason(),
         ad.getStartAt(),
-        ad.getEndAt());
+        ad.getEndAt(),
+        ad.getImageUrl(),
+        coverUrl);
   }
 
   private static boolean hasText(String value) {

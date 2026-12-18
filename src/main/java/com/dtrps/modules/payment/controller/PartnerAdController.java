@@ -1,6 +1,7 @@
 package com.dtrps.modules.payment.controller;
 
 import com.dtrps.common.PageResponse;
+import com.dtrps.exception.ApiException;
 import com.dtrps.modules.payment.dto.AdDtos;
 import com.dtrps.modules.payment.service.PartnerAdService;
 import com.dtrps.modules.payment.service.PaymentIssueService;
@@ -106,6 +107,12 @@ public class PartnerAdController {
   @PutMapping("/ad-slots")
   public AdDtos.SlotsResponse saveSlots(
       @AuthenticationPrincipal Jwt jwt, @Valid @RequestBody AdDtos.SaveSlotsRequest request) {
-    return adService.saveSlots(CurrentUser.id(jwt), request.listingIds());
+    if (request.items() != null) {
+      return adService.saveSlotItems(CurrentUser.id(jwt), request.items());
+    }
+    if (request.listingIds() != null) {
+      return adService.saveSlots(CurrentUser.id(jwt), request.listingIds());
+    }
+    throw new ApiException(HttpStatus.BAD_REQUEST, "Vui lòng chọn địa điểm");
   }
 }

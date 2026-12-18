@@ -34,8 +34,8 @@ public class TranslateService {
 
   private final ObjectMapper objectMapper;
   private final HttpClient httpClient =
-      HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
-  private final ExecutorService pool = Executors.newFixedThreadPool(6);
+      HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+  private final ExecutorService pool = Executors.newFixedThreadPool(4);
   private final ConcurrentHashMap<String, String> cache = new ConcurrentHashMap<>();
 
   public TranslateService(ObjectMapper objectMapper) {
@@ -75,17 +75,18 @@ public class TranslateService {
         pending.stream()
             .map(
                 text ->
-                    CompletableFuture.supplyAsync(() -> Map.entry(text, translateSingle(text)), pool))
+                    CompletableFuture.supplyAsync(
+                        () -> Map.entry(text, translateWithParagraphs(text)), pool))
             .toList();
 
     for (CompletableFuture<Map.Entry<String, String>> future : futures) {
       try {
         Map.Entry<String, String> entry = future.join();
-        if (entry.getValue() != null && !entry.getValue().isBlank()) {
-          cache.put(entry.getKey(), entry.getValue());
-          result.put(entry.getKey(), entry.getValue());
-        } else {
-          result.put(entry.getKey(), entry.getKey());
+        String translated = entry.getValue();
+        // Chỉ lưu cache khi dịch thành công thật sự (không cache lỗi mạng / timeout / 429)
+        if (translated != null && !translated.isBlank()) {
+          cache.put(entry.getKey(), translated);
+          result.put(entry.getKey(), translated);
         }
       } catch (Exception ex) {
         log.debug("Translate batch item failed: {}", ex.getMessage());
@@ -94,6 +95,40 @@ public class TranslateService {
     return result;
   }
 
+  /** Dịch tách theo đoạn (\n\n) để giữ nguyên bố cục mô tả dài và giảm khả năng cắt chữ */
+  private String translateWithParagraphs(String text) {
+    if (!text.contains("\n")) {
+      return translateSingleWithRetry(text);
+    }
+    String[] parts = text.split("\n", -1);
+    StringBuilder out = new StringBuilder();
+    for (int i = 0; i < parts.length; i++) {
+      if (i > 0) out.append('\n');
+      String part = parts[i].trim();
+      if (part.isEmpty()) continue;
+      String translated = translateSingleWithRetry(part);
+      if (translated == null) {
+        return null;
+      }
+      out.append(translated);
+    }
+    String combined = out.toString().trim();
+    return combined.isEmpty() ? null : combined;
+  }
+
+  private String translateSingleWithRetry(String text) {
+    String first = translateSingle(text);
+    if (first != null) return first;
+    try {
+      Thread.sleep(250);
+    } catch (InterruptedException ignored) {
+      Thread.currentThread().interrupt();
+      return null;
+    }
+    return translateSingle(text);
+  }
+
+  /** Trả về null khi lỗi mạng / HTTP != 200 / timeout để caller KHÔNG cache kết quả lỗi */
   private String translateSingle(String text) {
     try {
       String encoded = URLEncoder.encode(text, StandardCharsets.UTF_8);
@@ -103,19 +138,20 @@ public class TranslateService {
                   + encoded);
       HttpRequest request =
           HttpRequest.newBuilder(uri)
-              .timeout(Duration.ofSeconds(5))
+              .timeout(Duration.ofSeconds(8))
               .header("User-Agent", "Mozilla/5.0")
               .GET()
               .build();
       HttpResponse<String> response =
           httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
       if (response.statusCode() != 200 || response.body() == null) {
-        return text;
+        log.debug("Translate HTTP {} for text length {}", response.statusCode(), text.length());
+        return null;
       }
       JsonNode root = objectMapper.readTree(response.body());
       JsonNode sentences = root.get(0);
       if (sentences == null || !sentences.isArray()) {
-        return text;
+        return null;
       }
       StringBuilder sb = new StringBuilder();
       for (JsonNode sentence : sentences) {
@@ -127,10 +163,10 @@ public class TranslateService {
         }
       }
       String translated = sb.toString().trim();
-      return translated.isEmpty() ? text : translated;
+      return translated.isEmpty() ? null : translated;
     } catch (Exception ex) {
       log.debug("Translate single failed: {}", ex.getMessage());
-      return text;
+      return null;
     }
   }
 }

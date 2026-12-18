@@ -27,6 +27,7 @@ import com.dtrps.modules.payment.repository.PaymentIssueRepository;
 import com.dtrps.modules.payment.repository.PaymentRepository;
 import com.dtrps.modules.payment.repository.SubscriptionRepository;
 import com.dtrps.modules.poi.entity.Place;
+import com.dtrps.modules.poi.repository.PlaceImageRepository;
 import com.dtrps.modules.user.entity.User;
 import com.dtrps.modules.user.repository.UserRepository;
 import jakarta.validation.ConstraintViolation;
@@ -65,6 +66,7 @@ class AdminAdServiceTest {
   @Mock private PaymentIssueRepository issues;
   @Mock private SubscriptionRepository subscriptions;
   @Mock private AdvertisementRepository advertisements;
+  @Mock private PlaceImageRepository images;
   @Mock private UserRepository users;
   @Mock private AdSubscriptionOps subscriptionOps;
   @Mock private AuditService auditService;
@@ -84,6 +86,7 @@ class AdminAdServiceTest {
             issues,
             subscriptions,
             advertisements,
+            images,
             users,
             subscriptionOps,
             auditService,
@@ -399,6 +402,86 @@ class AdminAdServiceTest {
       assertThat(e.getStatus()).isEqualTo(HttpStatus.CONFLICT);
       assertThat(e.getMessage()).isEqualTo("Gói của quảng cáo này không còn hoạt động");
       assertThat(ad.getStatus()).isEqualTo("SUSPENDED");
+    }
+  }
+
+  @Nested
+  @DisplayName("approveAndRejectAd")
+  class ApproveAndRejectAd {
+    private Advertisement ad;
+
+    @BeforeEach
+    void pendingAd() {
+      Place place = new Place();
+      place.setPlaceId(101L);
+      place.setName("Homestay A");
+      place.setStatus("ACTIVE");
+      BusinessListing listing = new BusinessListing();
+      listing.setListingId(1L);
+      listing.setStatus("APPROVED");
+      listing.setPlace(place);
+      listing.setBusiness(business);
+      ad = new Advertisement();
+      ad.setAdvertisementId(31L);
+      ad.setListing(listing);
+      ad.setSubscription(subscription("ACTIVE"));
+      ad.setStatus("PENDING");
+      ad.setImageUrl("https://res.cloudinary.com/demo/image/upload/banner.jpg");
+      lenient()
+          .when(advertisements.findWithDetailsByAdvertisementId(31L))
+          .thenReturn(Optional.of(ad));
+    }
+
+    @Test
+    @DisplayName("Duyệt banner PENDING -> PUBLISHED, ghi audit và báo đối tác")
+    void approve_pending_publishes() {
+      AdDtos.AdminAdvertisement result = service.approveAd(ADMIN_ID, 31L);
+
+      assertThat(result.status()).isEqualTo("PUBLISHED");
+      assertThat(ad.getSuspendReason()).isNull();
+      verify(auditService).record(ADMIN_ID, "AD_APPROVED", "advertisements", 31L);
+      ArgumentCaptor<Notice> captor = ArgumentCaptor.forClass(Notice.class);
+      verify(notifications).notifyUser(eq(PARTNER_ID), captor.capture());
+      assertThat(captor.getValue().type()).isEqualTo("AD_APPROVED");
+      verify(notifications).refreshAdmins(any(Notice.class));
+      verify(notifications).refreshEveryone(any(Notice.class));
+    }
+
+    @Test
+    @DisplayName("Duyệt quảng cáo không ở PENDING -> 409")
+    void approve_notPending_conflict() {
+      ad.setStatus("PUBLISHED");
+
+      ApiException e = error(() -> service.approveAd(ADMIN_ID, 31L));
+
+      assertThat(e.getStatus()).isEqualTo(HttpStatus.CONFLICT);
+      assertThat(e.getMessage()).isEqualTo("Quảng cáo không ở trạng thái chờ duyệt");
+    }
+
+    @Test
+    @DisplayName("Từ chối banner PENDING -> REJECTED kèm lý do, ghi audit và báo đối tác")
+    void reject_pending_rejectsWithReason() {
+      AdDtos.AdminAdvertisement result = service.rejectAd(ADMIN_ID, 31L, " Ảnh mờ ");
+
+      assertThat(result.status()).isEqualTo("REJECTED");
+      assertThat(ad.getSuspendReason()).isEqualTo("Ảnh mờ");
+      verify(auditService).record(ADMIN_ID, "AD_REJECTED", "advertisements", 31L, "Ảnh mờ");
+      ArgumentCaptor<Notice> captor = ArgumentCaptor.forClass(Notice.class);
+      verify(notifications).notifyUser(eq(PARTNER_ID), captor.capture());
+      assertThat(captor.getValue().type()).isEqualTo("AD_REJECTED");
+      assertThat(captor.getValue().message()).isEqualTo("\"Homestay A\". Lý do: Ảnh mờ");
+      verify(notifications).refreshAdmins(any(Notice.class));
+    }
+
+    @Test
+    @DisplayName("Từ chối quảng cáo không ở PENDING -> 409")
+    void reject_notPending_conflict() {
+      ad.setStatus("PUBLISHED");
+
+      ApiException e = error(() -> service.rejectAd(ADMIN_ID, 31L, "x"));
+
+      assertThat(e.getStatus()).isEqualTo(HttpStatus.CONFLICT);
+      assertThat(e.getMessage()).isEqualTo("Quảng cáo không ở trạng thái chờ duyệt");
     }
   }
 }

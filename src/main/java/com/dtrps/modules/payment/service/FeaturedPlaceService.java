@@ -44,34 +44,38 @@ public class FeaturedPlaceService {
   public List<AdDtos.FeaturedPlace> featured(int limit) {
     Instant now = clock.instant();
     long day = LocalDate.ofInstant(now, VIETNAM).toEpochDay();
-    List<Place> places =
+    List<Advertisement> chosen =
         advertisements.findFeatured(now).stream()
             .sorted(
                 Comparator.comparingInt(
                     (Advertisement ad) -> Objects.hash(ad.getAdvertisementId(), day)))
             .limit(limit)
-            .map(ad -> ad.getListing().getPlace())
             .toList();
-    if (places.isEmpty()) {
+    if (chosen.isEmpty()) {
       return List.of();
     }
-    List<Long> ids = places.stream().map(Place::getPlaceId).toList();
+    List<Long> ids = chosen.stream().map(ad -> ad.getListing().getPlace().getPlaceId()).toList();
     Map<Long, String> covers = new HashMap<>();
     for (PlaceImage image : images.findForPlaces(ids)) {
       covers.putIfAbsent(image.getPlace().getPlaceId(), image.getImageUrl());
     }
     Map<Long, Object[]> ratings = new HashMap<>();
     reviews.ratingsFor(ids).forEach(row -> ratings.put((Long) row[0], row));
-    return places.stream()
+    return chosen.stream()
         .map(
-            place -> {
+            ad -> {
+              Place place = ad.getListing().getPlace();
               Object[] rating = ratings.get(place.getPlaceId());
+              String coverUrl =
+                  ad.getImageUrl() != null && !ad.getImageUrl().isBlank()
+                      ? ad.getImageUrl()
+                      : covers.get(place.getPlaceId());
               return new AdDtos.FeaturedPlace(
                   place.getPlaceId(),
                   place.getName(),
                   place.getCategory() == null ? null : place.getCategory().getName(),
                   place.getProvince() == null ? null : place.getProvince().getName(),
-                  covers.get(place.getPlaceId()),
+                  coverUrl,
                   rating == null
                       ? null
                       : Math.round(((Number) rating[1]).doubleValue() * 10) / 10.0,

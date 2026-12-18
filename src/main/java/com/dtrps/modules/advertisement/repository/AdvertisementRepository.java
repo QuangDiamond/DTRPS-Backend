@@ -43,10 +43,13 @@ public interface AdvertisementRepository
       findBySubscriptionSubscriptionIdAndSuspendReasonIsNotNullOrderByAdvertisementIdDesc(
           Long subscriptionId);
 
+  long countByStatus(String status);
+
   /** [subscriptionId, số lượt đang dùng] */
   @Query(
       "select a.subscription.subscriptionId, count(a) from Advertisement a"
-          + " where a.subscription.subscriptionId in :ids and a.status in ('PUBLISHED', 'SUSPENDED')"
+          + " where a.subscription.subscriptionId in :ids"
+          + " and a.status in ('PUBLISHED', 'PENDING', 'SUSPENDED')"
           + " group by a.subscription.subscriptionId")
   List<Object[]> usedSlots(@Param("ids") Collection<Long> ids);
 

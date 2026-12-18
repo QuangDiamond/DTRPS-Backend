@@ -13,7 +13,7 @@ import org.springframework.stereotype.Component;
 /** Kết thúc một đăng ký (hết hạn / bị huỷ): dừng quảng cáo và đóng cửa sổ gia hạn. */
 @Component
 class AdSubscriptionOps {
-  static final List<String> SLOT_STATUSES = List.of("PUBLISHED", "SUSPENDED");
+  static final List<String> SLOT_STATUSES = List.of("PUBLISHED", "PENDING", "SUSPENDED");
 
   private final AdvertisementRepository advertisements;
   private final SubscriptionRenewalWindowRepository windows;

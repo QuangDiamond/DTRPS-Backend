@@ -1,5 +1,6 @@
 package com.dtrps.modules.payment.dto;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -101,12 +102,23 @@ public final class AdDtos {
       String ineligibleReason,
       boolean selected,
       boolean suspended,
-      String suspendReason) {}
+      String suspendReason,
+      String adStatus,
+      String bannerUrl,
+      String rejectReason) {}
 
   public record SlotsResponse(Integer maxPlaces, List<SlotPlace> places) {}
 
+  public record SlotItem(
+      @NotNull(message = "Thiếu mã địa điểm") Long listingId,
+      @Size(max = 1000, message = "Đường dẫn banner quá dài")
+          @Pattern(
+              regexp = "^https://res\\.cloudinary\\.com/.+",
+              message = "Ảnh banner không hợp lệ")
+          String bannerUrl) {}
+
   public record SaveSlotsRequest(
-      @NotNull(message = "Vui lòng chọn địa điểm") List<@NotNull Long> listingIds) {}
+      List<@NotNull Long> listingIds, @Valid List<@NotNull SlotItem> items) {}
 
   public record FeaturedPlace(
       Long id,
@@ -154,7 +166,12 @@ public final class AdDtos {
           String status) {}
 
   public record PaymentStats(
-      BigDecimal revenueThisMonth, long success, long pending, long needsReview, long openIssues) {}
+      BigDecimal revenueThisMonth,
+      long success,
+      long pending,
+      long needsReview,
+      long openIssues,
+      long pendingAds) {}
 
   public record AdminPaymentIssue(
       Long id,
@@ -245,7 +262,9 @@ public final class AdDtos {
       String status,
       String suspendReason,
       Instant startAt,
-      Instant endAt) {}
+      Instant endAt,
+      String bannerUrl,
+      String coverUrl) {}
 
   public record AdStatusRequest(
       @NotBlank

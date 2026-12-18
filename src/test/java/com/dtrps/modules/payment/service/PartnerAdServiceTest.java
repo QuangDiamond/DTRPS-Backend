@@ -20,6 +20,8 @@ import com.dtrps.modules.businessowner.entity.BusinessListing;
 import com.dtrps.modules.businessowner.entity.BusinessProfile;
 import com.dtrps.modules.businessowner.repository.BusinessListingRepository;
 import com.dtrps.modules.businessowner.repository.BusinessProfileRepository;
+import com.dtrps.modules.notification.dto.Notice;
+import com.dtrps.modules.notification.service.NotificationService;
 import com.dtrps.modules.payment.config.PayOsProperties;
 import com.dtrps.modules.payment.dto.AdDtos;
 import com.dtrps.modules.payment.entity.AdPackage;
@@ -75,6 +77,7 @@ class PartnerAdServiceTest {
   @Mock private PlaceImageRepository images;
   @Mock private PayOsGateway gateway;
   @Mock private AdPaymentSyncService sync;
+  @Mock private NotificationService notifications;
   @Mock private PlatformTransactionManager transactionManager;
   @Mock private SystemSettingsService settings;
 
@@ -111,6 +114,7 @@ class PartnerAdServiceTest {
             gateway,
             sync,
             properties,
+            notifications,
             transactionManager,
             settings,
             Clock.fixed(NOW, ZoneOffset.UTC));
@@ -685,6 +689,90 @@ class PartnerAdServiceTest {
       assertThat(place1.eligible()).isFalse();
       assertThat(place1.ineligibleReason())
           .isEqualTo("Quảng cáo đã bị quản trị viên gỡ trong gói này");
+    }
+
+    @Test
+    @DisplayName("Chọn banner riêng -> tạo quảng cáo PENDING và báo Admin")
+    void customBanner_pendingAndNotifiesAdmins() {
+      String banner = "https://res.cloudinary.com/demo/image/upload/banner.jpg";
+
+      service.saveSlotItems(PARTNER_ID, List.of(new AdDtos.SlotItem(1L, banner)));
+
+      Advertisement ad = savedAds(1).get(0);
+      assertThat(ad.getStatus()).isEqualTo("PENDING");
+      assertThat(ad.getImageUrl()).isEqualTo(banner);
+      ArgumentCaptor<Notice> captor = ArgumentCaptor.forClass(Notice.class);
+      verify(notifications).notifyAdmins(captor.capture(), eq(PARTNER_ID));
+      assertThat(captor.getValue().type()).isEqualTo("AD_SUBMITTED");
+    }
+
+    @Test
+    @DisplayName("Đang PENDING mà đổi lại về ảnh đại diện -> PUBLISHED ngay")
+    void switchingPendingToDefaultCover_publishesImmediately() {
+      Advertisement pending = new Advertisement();
+      pending.setListing(listing(1, "APPROVED", "ACTIVE"));
+      pending.setStatus("PENDING");
+      pending.setImageUrl("https://res.cloudinary.com/demo/image/upload/banner.jpg");
+      when(advertisements.findBySubscriptionSubscriptionIdAndStatusIn(
+              20L, AdSubscriptionOps.SLOT_STATUSES))
+          .thenReturn(List.of(pending));
+
+      service.saveSlotItems(PARTNER_ID, List.of(new AdDtos.SlotItem(1L, null)));
+
+      assertThat(pending.getStatus()).isEqualTo("PUBLISHED");
+      assertThat(pending.getImageUrl()).isNull();
+      verify(notifications, never()).notifyAdmins(any(), anyLong());
+    }
+
+    @Test
+    @DisplayName("Đang PUBLISHED mà đổi sang banner riêng -> chuyển PENDING và báo Admin")
+    void changingPublishedToCustomBanner_setsPending() {
+      Advertisement published = new Advertisement();
+      published.setListing(listing(1, "APPROVED", "ACTIVE"));
+      published.setStatus("PUBLISHED");
+      when(advertisements.findBySubscriptionSubscriptionIdAndStatusIn(
+              20L, AdSubscriptionOps.SLOT_STATUSES))
+          .thenReturn(List.of(published));
+      String banner = "https://res.cloudinary.com/demo/image/upload/new-banner.jpg";
+
+      service.saveSlotItems(PARTNER_ID, List.of(new AdDtos.SlotItem(1L, banner)));
+
+      assertThat(published.getStatus()).isEqualTo("PENDING");
+      assertThat(published.getImageUrl()).isEqualTo(banner);
+      verify(notifications).notifyAdmins(any(), eq(PARTNER_ID));
+    }
+
+    @Test
+    @DisplayName("Banner bị REJECTED không bị khoá như SUSPENDED và có thể chọn lại")
+    void rejectedBanner_canBeReselected() {
+      when(subscriptions.findFirstByBusinessBusinessIdAndStatus(BUSINESS_ID, "ACTIVE"))
+          .thenReturn(Optional.of(subscription));
+      when(advertisements.findBySubscriptionSubscriptionIdAndStatusIn(
+              20L, AdSubscriptionOps.SLOT_STATUSES))
+          .thenReturn(List.of());
+      Advertisement rejected = new Advertisement();
+      rejected.setListing(listing(1, "APPROVED", "ACTIVE"));
+      rejected.setStatus("REJECTED");
+      rejected.setImageUrl("https://res.cloudinary.com/demo/image/upload/bad.jpg");
+      rejected.setSuspendReason("Ảnh chứa nội dung không phù hợp");
+      when(advertisements
+              .findBySubscriptionSubscriptionIdAndSuspendReasonIsNotNullOrderByAdvertisementIdDesc(
+                  20L))
+          .thenReturn(List.of(rejected));
+
+      AdDtos.SlotsResponse response = service.slots(PARTNER_ID);
+      AdDtos.SlotPlace place1 =
+          response.places().stream()
+              .filter(p -> p.listingId().equals(1L))
+              .findFirst()
+              .orElseThrow();
+      assertThat(place1.eligible()).isTrue();
+      assertThat(place1.suspended()).isFalse();
+      assertThat(place1.adStatus()).isEqualTo("REJECTED");
+      assertThat(place1.rejectReason()).isEqualTo("Ảnh chứa nội dung không phù hợp");
+
+      service.saveSlotItems(PARTNER_ID, List.of(new AdDtos.SlotItem(1L, null)));
+      assertThat(savedAds(1).get(0).getStatus()).isEqualTo("PUBLISHED");
     }
   }
 }

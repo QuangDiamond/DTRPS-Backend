@@ -194,13 +194,27 @@ public class AdminAdController {
       @RequestParam(required = false) String keyword,
       @RequestParam(required = false)
           @Pattern(
-              regexp = "^(PUBLISHED|SUSPENDED|EXPIRED)$",
+              regexp = "^(PENDING|PUBLISHED|REJECTED|SUSPENDED|EXPIRED)$",
               message = "Trạng thái quảng cáo không hợp lệ")
           String status,
       @RequestParam(defaultValue = "0") @Min(0) int page,
       @RequestParam(defaultValue = "20") @Min(1) @Max(MAX_PAGE_SIZE) int size) {
     return adminService.advertisements(
         keyword, status, PageRequest.of(page, size, newest("advertisementId")));
+  }
+
+  @PostMapping("/advertisements/{id}/approve")
+  public AdDtos.AdminAdvertisement approveAd(
+      @AuthenticationPrincipal Jwt jwt, @PathVariable Long id) {
+    return adminService.approveAd(CurrentUser.id(jwt), id);
+  }
+
+  @PostMapping("/advertisements/{id}/reject")
+  public AdDtos.AdminAdvertisement rejectAd(
+      @AuthenticationPrincipal Jwt jwt,
+      @PathVariable Long id,
+      @Valid @RequestBody AdDtos.ReasonRequest request) {
+    return adminService.rejectAd(CurrentUser.id(jwt), id, request.reason());
   }
 
   @PutMapping("/advertisements/{id}/status")
