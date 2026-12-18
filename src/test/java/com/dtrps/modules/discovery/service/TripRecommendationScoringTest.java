@@ -25,6 +25,31 @@ import org.junit.jupiter.params.provider.CsvSource;
 class TripRecommendationScoringTest {
   private final PlaceScorer scorer = new PlaceScorer();
 
+  @ParameterizedTest
+  @CsvSource({
+      "VEGETARIAN, Không có đồ chay, false",
+      "LOCAL, Không còn bán cơm tấm, false",
+      "INTERNATIONAL, Ngừng phục vụ sushi, false",
+      "SEAFOOD, Chưa phục vụ hải sản, false",
+      "BUFFET, Không tổ chức buffet, false",
+      "FAST_FOOD, Không bán burger, false",
+      "PASTRIES, Không có bánh ngọt, false",
+      "VEGETARIAN, 'Không có buffet, nhưng có món chay', true",
+      "SEAFOOD, 'Không có món chay, phục vụ hải sản', true",
+      "PASTRIES, Không gian đẹp và có bánh ngọt, true",
+      "BUFFET, Buffet không còn phục vụ, false"
+  })
+  void diningFilterRespectsNegation(String style, String description, boolean expected) {
+    assertThat(RecommendationService.matchesDiningStyle(
+        style, "Quán A", description, "LOCAL".equals(style))).isEqualTo(expected);
+  }
+
+  @Test
+  void explicitDenialOverridesDiningMatchFromName() {
+    assertThat(RecommendationService.matchesDiningStyle(
+        "SEAFOOD", "Quán hải sản A", "Đã ngừng phục vụ hải sản", false)).isFalse();
+  }
+
   @Test
   void preferenceChangesRankBetweenRelevantAndAffordablePlaces() {
     Candidate relevant = candidate(1L, "heritage", 0.60, 400_000);

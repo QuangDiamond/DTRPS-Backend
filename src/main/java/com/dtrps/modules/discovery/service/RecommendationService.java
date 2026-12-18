@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -34,7 +35,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class RecommendationService {
     private static final Map<String, List<String>> DINING_KEYWORDS = Map.of(
-        "VEGETARIAN", List.of("món chay", "ăn chay", "thuần chay", "nhà hàng chay", "quán chay"),
+        "VEGETARIAN", List.of("món chay", "đồ chay", "thực đơn chay", "ăn chay", "thuần chay", "nhà hàng chay", "quán chay"),
         "LOCAL", List.of("ẩm thực địa phương", "món địa phương", "đặc sản", "món truyền thống",
             "phở bò", "bún chả", "mì quảng", "cơm tấm", "bánh xèo", "bún bò", "cao lầu"),
         "INTERNATIONAL", List.of("ẩm thực quốc tế", "món quốc tế", "món âu", "ẩm thực âu",
@@ -45,6 +46,20 @@ public class RecommendationService {
         "FAST_FOOD", List.of("đồ ăn nhanh", "thức ăn nhanh", "fast food", "burger", "gà rán", "pizza", "hot dog"),
         "PASTRIES", List.of("bánh ngọt", "bánh kem", "tiệm bánh", "tiệm patisserie",
             "patisserie", "pastry", "croissant", "macaron", "cheesecake", "cupcake"));
+
+    private static final Pattern DINING_CLAUSE_BOUNDARY = Pattern.compile(
+        "[.!?;:\\r\\n]+|(?U)\\s*(?:,?\\s*\\b(?:nhưng|tuy nhiên|but|however)\\b|,\\s*(?=(?:có|phục vụ|bán|cung cấp)\\b))\\s*"
+    );
+    private static final Pattern DINING_NEGATION = Pattern.compile(
+        "(?U)\\b(?:(?:không|chẳng|chưa)\\s+(?:có|còn|phục vụ|bán|cung cấp|làm|nhận|tổ chức|chuyên)"
+            + "|ngừng|dừng|hết|thiếu|no|not|without)\\b"
+    );
+    private static final Pattern DINING_AFFIRMATION = Pattern.compile(
+        "(?U)\\b(?:vẫn|cũng có|có thêm|ngoài ra có)\\b"
+    );
+    private static final Map<String, Pattern> DINING_PATTERNS = DINING_KEYWORDS.entrySet().stream()
+        .collect(java.util.stream.Collectors.toUnmodifiableMap(Map.Entry::getKey, entry ->
+            Pattern.compile("(?U)\\b(?:" + String.join("|", entry.getValue()) + ")\\b")));
 
     private static final Logger log =
         LoggerFactory.getLogger(RecommendationService.class);
@@ -262,15 +277,42 @@ public class RecommendationService {
             return options.lodgingCodes().stream().anyMatch(code -> hasCategory(candidate, code));
         }
         if ("fnb".equals(candidate.categoryGroup()) && !diningStyles.isEmpty()) {
-            if (diningStyles.contains("LOCAL") && hasCategory(candidate, "localEatery")) {
-                return true;
-            }
-            String text = (candidate.name() + " " + candidate.description()).toLowerCase(Locale.ROOT);
             return diningStyles.stream()
-                .flatMap(style -> DINING_KEYWORDS.getOrDefault(style, List.of()).stream())
-                .anyMatch(text::contains);
+                .anyMatch(style -> matchesDiningStyle(style, candidate.name(), candidate.description(),
+                    "LOCAL".equals(style) && hasCategory(candidate, "localEatery")));
         }
         return true;
+    }
+
+    static boolean matchesDiningStyle(String style, String name, String description, boolean categoryMatch) {
+        Pattern keywords = DINING_PATTERNS.get(style);
+        if (keywords == null) return false;
+
+        boolean denied = false;
+        if (description != null) {
+            for (String clause : DINING_CLAUSE_BOUNDARY.split(description.toLowerCase(Locale.ROOT))) {
+                var matches = keywords.matcher(clause);
+                while (matches.find()) {
+                    String preceding = clause.substring(0, matches.start());
+                    var negation = DINING_NEGATION.matcher(preceding);
+                    int lastNegation = -1;
+                    while (negation.find()) {
+                        lastNegation = negation.end();
+                    }
+                    String following = clause.substring(matches.end()).stripLeading();
+                    if (following.startsWith("không còn") || following.startsWith("đã ngừng")) {
+                        denied = true;
+                    } else if (lastNegation < 0
+                            || DINING_AFFIRMATION.matcher(preceding.substring(lastNegation)).find()) {
+                        return true;
+                    } else {
+                        denied = true;
+                    }
+                }
+            }
+        }
+        return !denied && (categoryMatch
+            || (name != null && keywords.matcher(name.toLowerCase(Locale.ROOT)).find()));
     }
 
     private int placesPerDay(String pace) {
