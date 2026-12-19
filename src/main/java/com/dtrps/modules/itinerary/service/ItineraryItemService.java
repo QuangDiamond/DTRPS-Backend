@@ -1,497 +1,763 @@
-
 package com.dtrps.modules.itinerary.service;
 
 import com.dtrps.exception.ApiException;
-import com.dtrps.modules.itinerary.dto.ItineraryItemDtos;
+import com.dtrps.modules.itinerary.dto.ItineraryItemDtos.*;
 import com.dtrps.modules.itinerary.entity.ItineraryDay;
 import com.dtrps.modules.itinerary.entity.ItineraryItem;
 import com.dtrps.modules.itinerary.entity.TravelPlan;
-import com.dtrps.modules.itinerary.repository.ItineraryDayRepository;
-import com.dtrps.modules.itinerary.repository.ItineraryItemRepository;
-import com.dtrps.modules.itinerary.repository.TravelPlanRepository;
-import com.dtrps.modules.itinerary.repository.TripDayProgressRepository;
-import com.dtrps.modules.itinerary.repository.TripProgressRepository;
+import com.dtrps.modules.itinerary.repository.*;
+import com.dtrps.modules.itinerary.service.ItineraryEditService.DayRows;
+import com.dtrps.modules.itinerary.service.ItineraryEditService.Route;
 import com.dtrps.modules.poi.entity.Place;
 import com.dtrps.modules.poi.entity.TransportMode;
 import com.dtrps.modules.poi.repository.PlaceRepository;
 import com.dtrps.modules.poi.repository.TransportModeRepository;
-import jakarta.persistence.EntityManager;
-import java.time.LocalTime;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Set;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalTime;
+import java.util.*;
+import java.util.stream.Collectors;
+
 @Service
 public class ItineraryItemService {
 
-    private static final Set<String> VALID_STATUSES =
+    private static final Set<String> STATUSES =
             Set.of("PLANNED", "COMPLETED", "SKIPPED", "CANCELLED");
 
-    private final ItineraryDayRepository dayRepository;
-    private final ItineraryItemRepository itemRepository;
-    private final TravelPlanRepository planRepository;
-    private final TripProgressRepository tripProgressRepository;
-    private final TripDayProgressRepository dayProgressRepository;
-    private final PlaceRepository placeRepository;
-    private final TransportModeRepository transportRepository;
-    private final EntityManager entityManager;
+    private final ItineraryDayRepository days;
+    private final ItineraryItemRepository items;
+    private final TravelPlanRepository plans;
+    private final ItineraryRepository itineraries;
+    private final TripProgressRepository progress;
+    private final PlaceRepository places;
+    private final TransportModeRepository modes;
+    private final ItineraryEditService edits;
 
     public ItineraryItemService(
-            ItineraryDayRepository dayRepository,
-            ItineraryItemRepository itemRepository,
-            TravelPlanRepository planRepository,
-            TripProgressRepository tripProgressRepository,
-            TripDayProgressRepository dayProgressRepository,
-            PlaceRepository placeRepository,
-            TransportModeRepository transportRepository,
-            EntityManager entityManager
+            ItineraryDayRepository days,
+            ItineraryItemRepository items,
+            TravelPlanRepository plans,
+            ItineraryRepository itineraries,
+            TripProgressRepository progress,
+            PlaceRepository places,
+            TransportModeRepository modes,
+            ItineraryEditService edits
     ) {
-        this.dayRepository = dayRepository;
-        this.itemRepository = itemRepository;
-        this.planRepository = planRepository;
-        this.tripProgressRepository = tripProgressRepository;
-        this.dayProgressRepository = dayProgressRepository;
-        this.placeRepository = placeRepository;
-        this.transportRepository = transportRepository;
-        this.entityManager = entityManager;
+        this.days = days;
+        this.items = items;
+        this.plans = plans;
+        this.itineraries = itineraries;
+        this.progress = progress;
+        this.places = places;
+        this.modes = modes;
+        this.edits = edits;
     }
 
-    // Lấy danh sách hoạt động của một ngày
+    // Lưu trạng thái lịch trình trước khi chỉnh sửa
+    private record Change(
+            TravelPlan plan,
+            List<DayRows> trip,
+            DayRows target,
+            Map<Long, Route> before
+    ) {
+        List<ItineraryItem> rows() {
+            return target.rows();
+        }
+    }
+
+    // =====================================================
+    // 1. LẤY DANH SÁCH HOẠT ĐỘNG TRONG NGÀY
+    // =====================================================
+
     @Transactional(readOnly = true)
-    public List<ItineraryItemDtos.ItemResponse> list(
+    public List<ItemResponse> list(
             Long userId,
             Long dayId
     ) {
-        requireDay(userId, dayId, false);
-        return loadResponses(dayId);
+        ItineraryDay day = days.findById(dayId)
+                .orElseThrow(this::missingDay);
+
+        checkOwner(userId, day.getItinerary().getPlan());
+
+        return items.findOrderedByDayId(dayId)
+                .stream()
+                .map(this::response)
+                .toList();
     }
 
-    // Thêm hoạt động mới vào cuối ngày
+    // =====================================================
+    // 2. THÊM HOẠT ĐỘNG
+    // =====================================================
+
     @Transactional
-    public ItineraryItemDtos.ItemResponse create(
+    public ItemResponse create(
             Long userId,
             Long dayId,
-            ItineraryItemDtos.CreateRequest request
+            CreateRequest request
     ) {
-        ItineraryDay day = requireDay(userId, dayId, true);
+        Change change = prepare(userId, dayId);
 
-        validateTimes(request.startTime(), request.endTime());
+        validateTimes(
+                request.startTime(),
+                request.endTime()
+        );
 
-        Integer maxOrder =
-                itemRepository.findMaxOrderByDayId(dayId);
+        int max = maxOrder(change.rows());
 
-        if (maxOrder == Integer.MAX_VALUE) {
-            throw new ApiException(
-                    HttpStatus.CONFLICT,
-                    "Không thể thêm hoạt động vì thứ tự đã đạt giới hạn"
+        if (max == Integer.MAX_VALUE) {
+            throw conflict(
+                    "Không thể thêm hoạt động vì thứ tự đã đạt giới hạn."
             );
         }
 
         ItineraryItem item = new ItineraryItem();
 
-        item.setDay(day);
-        item.setPlace(requireActivePlace(request.placeId()));
-        item.setItemOrder(maxOrder + 1);
+        item.setDay(change.target().day());
+
+        item.setPlace(
+                requirePlace(
+                        change.plan(),
+                        request.placeId()
+                )
+        );
+
+        item.setItemOrder(max + 1);
         item.setStartTime(request.startTime());
         item.setEndTime(request.endTime());
         item.setEstimatedCost(request.estimatedCost());
-        item.setTransportMode(findTransport(request.transportModeId()));
-        item.setTravelTimeMinutes(request.travelTimeMinutes());
         item.setNotes(request.notes());
         item.setStatus("PLANNED");
 
-        return toResponse(itemRepository.saveAndFlush(item));
+        TransportMode mode = findMode(
+                request.transportModeId()
+        );
+
+        ItineraryItem saved = items.saveAndFlush(item);
+
+        change.rows().add(saved);
+
+        // Có giờ thì sắp xếp theo giờ.
+        // Chưa có giờ thì giữ ở cuối danh sách.
+        return finish(
+                change,
+                saved,
+                mode,
+                request.startTime() != null
+        );
     }
 
-    // Sửa hoạt động, không thay đổi thứ tự ở endpoint này
+    // =====================================================
+    // 3. CẬP NHẬT HOẠT ĐỘNG
+    // =====================================================
+
     @Transactional
-    public ItineraryItemDtos.ItemResponse update(
+    public ItemResponse update(
             Long userId,
             Long dayId,
             Long itemId,
-            ItineraryItemDtos.UpdateRequest request
+            UpdateRequest request
     ) {
-        requireDay(userId, dayId, true);
+        Change change = prepare(userId, dayId);
 
-        ItineraryItem item = requireItem(dayId, itemId);
+        ItineraryItem item = requireItem(
+                change,
+                itemId
+        );
 
-        validateTimes(request.startTime(), request.endTime());
+        validateTimes(
+                request.startTime(),
+                request.endTime()
+        );
 
-        if (request.placeId() != null) {
-            item.setPlace(requireActivePlace(request.placeId()));
+        String status = request.status() == null
+                ? item.getStatus()
+                : request.status();
+
+        if (!STATUSES.contains(status)) {
+            throw invalid(
+                    "Trạng thái hoạt động không hợp lệ."
+            );
         }
+
+        boolean timeChanged =
+                !Objects.equals(
+                        item.getStartTime(),
+                        request.startTime()
+                )
+                        || !Objects.equals(
+                        item.getEndTime(),
+                        request.endTime()
+                );
+
+        boolean sort = "PLANNED".equals(status)
+                && (
+                timeChanged
+                        || !status.equals(item.getStatus())
+        );
+
+        // Kiểm tra khi thay đổi địa điểm
+        if (request.placeId() != null) {
+
+            Place place = requirePlace(
+                    change.plan(),
+                    request.placeId()
+            );
+
+            if (!place.getPlaceId().equals(
+                    item.getPlace().getPlaceId()
+            )) {
+                item.setPlace(place);
+
+                // Cho phép kiểm tra lại thời tiết của địa điểm mới
+                item.setWeatherNotifiedDate(null);
+            }
+        }
+
+        TransportMode mode = findMode(
+                request.transportModeId()
+        );
 
         item.setStartTime(request.startTime());
         item.setEndTime(request.endTime());
         item.setEstimatedCost(request.estimatedCost());
-        item.setTransportMode(findTransport(request.transportModeId()));
-        item.setTravelTimeMinutes(request.travelTimeMinutes());
-        item.setNotes(request.notes());
+        item.setStatus(status);
 
-        if (request.status() != null) {
-            if (!VALID_STATUSES.contains(request.status())) {
-                throw new ApiException(
-                        HttpStatus.BAD_REQUEST,
-                        "Trạng thái hoạt động không hợp lệ"
-                );
-            }
-            item.setStatus(request.status());
+        // Giữ ghi chú cũ nếu request không gửi ghi chú
+        if (request.notes() != null) {
+            item.setNotes(request.notes());
         }
 
-        return toResponse(itemRepository.saveAndFlush(item));
+        // Chỉ hoạt động PLANNED được tính lại trong edits.refresh().
+        if (!"PLANNED".equals(status)) {
+
+            item.setTravelTimeMinutes(null);
+            item.setTravelDistanceMeters(null);
+
+            String notes = Objects.toString(
+                            item.getNotes(),
+                            ""
+                    )
+                    .lines()
+                    .filter(line ->
+                            !line.startsWith(
+                                    "[Cảnh báo lịch trình]"
+                            )
+                    )
+                    .collect(Collectors.joining("\n"));
+
+            item.setNotes(
+                    notes.isBlank() ? null : notes
+            );
+        }
+
+        return finish(
+                change,
+                item,
+                mode,
+                sort
+        );
     }
 
-    // Xóa hoạt động và đánh số lại các hoạt động còn lại
+    // =====================================================
+    // 4. XÓA HOẠT ĐỘNG
+    // =====================================================
+
     @Transactional
     public void delete(
             Long userId,
             Long dayId,
             Long itemId
     ) {
-        requireDay(userId, dayId, true);
+        Change change = prepare(userId, dayId);
 
-        ItineraryItem item = requireItem(dayId, itemId);
+        ItineraryItem item = requireItem(
+                change,
+                itemId
+        );
 
-        if (itemRepository.countActivityProgressForItem(itemId) > 0) {
-            throw new ApiException(
-                    HttpStatus.CONFLICT,
-                    "Hoạt động đã có tiến độ theo dõi, không thể xóa"
-            );
-        }
+        change.rows().remove(item);
 
-        itemRepository.delete(item);
-        itemRepository.flush();
+        items.delete(item);
+        items.flush();
 
-        List<ItineraryItem> remaining =
-                itemRepository.findOrderedByDayId(dayId);
+        // Đánh lại thứ tự hoạt động còn lại
+        renumber(change.rows());
 
-        List<Long> orderedIds = remaining.stream()
-                .map(ItineraryItem::getItemId)
-                .toList();
-
-        rewriteOrders(dayId, orderedIds, remaining);
+        // Tính lại khoảng cách, thời gian và cảnh báo
+        refresh(change, false);
     }
 
-    // Sắp xếp hoạt động theo danh sách itemId gửi từ Frontend
+    // =====================================================
+    // 5. KÉO THẢ VÀ SẮP XẾP LẠI HOẠT ĐỘNG
+    // =====================================================
+
     @Transactional
-    public List<ItineraryItemDtos.ItemResponse> reorder(
+    public List<ItemResponse> reorder(
             Long userId,
             Long dayId,
-            ItineraryItemDtos.ReorderRequest request
+            ReorderRequest request
     ) {
-        requireDay(userId, dayId, true);
+        Change change = prepare(userId, dayId);
 
-        List<ItineraryItem> existing =
-                itemRepository.findOrderedByDayId(dayId);
+        List<ItineraryItem> rows = change.rows();
 
-        List<Long> requestedIds = request.itemIds();
+        List<Long> ids = request.itemIds();
 
-        if (requestedIds == null) {
-            throw new ApiException(
-                    HttpStatus.BAD_REQUEST,
-                    "Danh sách thứ tự không được để trống"
+        if (ids == null || ids.size() != rows.size()) {
+            throw invalid(
+                    "Cần gửi đủ ID hoạt động của ngày này."
             );
         }
 
-        List<Long> existingIds = existing.stream()
-                .map(ItineraryItem::getItemId)
+        Map<Long, ItineraryItem> byId = new HashMap<>();
+
+        for (ItineraryItem item : rows) {
+            byId.put(
+                    item.getItemId(),
+                    item
+            );
+        }
+
+        List<ItineraryItem> ordered = new ArrayList<>();
+
+        for (Long id : ids) {
+
+            ItineraryItem item = byId.remove(id);
+
+            if (item == null) {
+                throw invalid(
+                        "ID hoạt động bị trùng hoặc không thuộc ngày này."
+                );
+            }
+
+            ordered.add(item);
+        }
+
+        rows.clear();
+        rows.addAll(ordered);
+
+        renumber(rows);
+
+        // Giữ thứ tự kéo thả của người dùng.
+        // Nếu thời gian bất hợp lý thì phát cảnh báo.
+        refresh(change, false);
+
+        return rows.stream()
+                .map(this::response)
                 .toList();
-
-        Set<Long> requestedSet = new HashSet<>(requestedIds);
-        Set<Long> existingSet = new HashSet<>(existingIds);
-
-        if (
-                requestedIds.size() != existingIds.size() ||
-                        requestedSet.size() != requestedIds.size() ||
-                        !requestedSet.equals(existingSet)
-        ) {
-            throw new ApiException(
-                    HttpStatus.BAD_REQUEST,
-                    "Danh sách hoạt động phải chứa đủ ID thuộc ngày, không trùng lặp"
-            );
-        }
-
-        rewriteOrders(dayId, requestedIds, existing);
-
-        return loadResponses(dayId);
     }
 
-    /**
-     * Sắp xếp hai giai đoạn để tránh trùng UNIQUE(day_id,item_order).
-     * Giai đoạn 1: chuyển tất cả hoạt động sang số thứ tự tạm.
-     * Giai đoạn 2: gán thứ tự chính thức từ 1 đến N.
-     * Cả hai giai đoạn chạy trong cùng một transaction.
-     */
-    private void rewriteOrders(
-            Long dayId,
-            List<Long> orderedIds,
-            List<ItineraryItem> currentItems
+    // =====================================================
+    // 6. CHUẨN BỊ DỮ LIỆU TRƯỚC KHI CHỈNH SỬA
+    // =====================================================
+
+    private Change prepare(
+            Long userId,
+            Long dayId
     ) {
-        if (orderedIds.isEmpty()) {
-            return;
+        ItineraryDay day = days.findById(dayId)
+                .orElseThrow(this::missingDay);
+
+        Long planId = day.getItinerary()
+                .getPlan()
+                .getPlanId();
+
+        // Khóa kế hoạch trước khi khóa các ngày
+        TravelPlan plan = plans.lockById(planId)
+                .orElseThrow(this::missingDay);
+
+        checkOwner(userId, plan);
+
+        // Kiểm tra phiên bản lịch trình ACTIVE mới nhất
+        var active = itineraries
+                .findFirstByPlanPlanIdAndStatusOrderByVersionNumberDesc(
+                        planId,
+                        "ACTIVE"
+                )
+                .orElseThrow(() -> conflict(
+                        "Không có lịch trình đang hoạt động."
+                ));
+
+        if (!active.getItineraryId().equals(
+                day.getItinerary().getItineraryId()
+        )) {
+            throw conflict(
+                    "Lịch trình đã đổi phiên bản. Vui lòng tải lại."
+            );
         }
 
-        int maxOrder = currentItems.stream()
+        // Kiểm tra trạng thái chuyến đi
+        if (
+                finished(plan.getStatus())
+
+                        || progress
+                        .findByItineraryPlanPlanIdOrderByProgressIdAsc(
+                                planId
+                        )
+                        .stream()
+                        .anyMatch(p ->
+                                p.getCompletedAt() != null
+                                        || finished(p.getStatus())
+                        )
+        ) {
+            throw conflict(
+                    "Chuyến đi đã hoàn thành hoặc đã hủy."
+            );
+        }
+
+        // Lấy toàn bộ các ngày để kiểm tra việc di chuyển
+        // lặp lại giữa những khu vực xa nhau
+        List<DayRows> trip = edits.loadDays(
+                active.getItineraryId()
+        );
+
+        DayRows target = trip.stream()
+                .filter(d ->
+                        dayId.equals(
+                                d.day().getDayId()
+                        )
+                )
+                .findFirst()
+                .orElseThrow(this::missingDay);
+
+        // Chặn chỉnh sửa ngày đã bắt đầu hoặc hoàn thành
+        if (target.locked()) {
+            throw conflict(
+                    "Ngày này đang diễn ra hoặc đã hoàn thành."
+            );
+        }
+
+        return new Change(
+                plan,
+                trip,
+                target,
+                edits.previousRoutes(trip)
+        );
+    }
+
+    // =====================================================
+    // 7. TÍNH LẠI LỊCH TRÌNH VÀ CẢNH BÁO
+    // =====================================================
+
+    private void refresh(
+            Change change,
+            boolean sortByTime
+    ) {
+        Long dayId = change.target()
+                .day()
+                .getDayId();
+
+        edits.refresh(
+                change.plan(),
+                change.trip(),
+                Set.of(dayId),
+                change.before(),
+                sortByTime
+        );
+    }
+
+    // =====================================================
+    // 8. HOÀN TẤT THÊM HOẶC SỬA HOẠT ĐỘNG
+    // =====================================================
+
+    private ItemResponse finish(
+            Change change,
+            ItineraryItem item,
+            TransportMode mode,
+            boolean sort
+    ) {
+        // Backend tính lại thời gian di chuyển theo tuyến mới
+        refresh(change, sort);
+
+        // Kiểm tra có hoạt động đứng trước hay không
+        boolean hasPrevious = timed(item)
+                && change.rows()
+                .stream()
+                .anyMatch(other ->
+                        timed(other)
+                                && other.getItemOrder()
+                                < item.getItemOrder()
+                );
+
+        // Hoạt động đầu ngày không có chặng di chuyển
+        // từ một hoạt động tham quan trước đó
+        item.setTransportMode(
+                hasPrevious ? mode : null
+        );
+
+        return response(item);
+    }
+
+    // =====================================================
+    // 9. KIỂM TRA HOẠT ĐỘNG ĐÃ CÓ GIỜ
+    // =====================================================
+
+    private boolean timed(ItineraryItem item) {
+
+        return "PLANNED".equals(item.getStatus())
+                && item.getStartTime() != null
+                && item.getEndTime() != null;
+    }
+
+    // =====================================================
+    // 10. LẤY THỨ TỰ LỚN NHẤT
+    // =====================================================
+
+    private int maxOrder(List<ItineraryItem> rows) {
+
+        return rows.stream()
                 .mapToInt(ItineraryItem::getItemOrder)
                 .max()
                 .orElse(0);
-
-        if ((long) maxOrder + orderedIds.size() > Integer.MAX_VALUE) {
-            throw new ApiException(
-                    HttpStatus.CONFLICT,
-                    "Không thể sắp xếp vì giá trị thứ tự đã đạt giới hạn"
-            );
-        }
-
-        int temporaryStart = maxOrder + 1;
-
-        // Giai đoạn 1: sử dụng vị trí tạm chưa có ai chiếm
-        for (int index = 0; index < orderedIds.size(); index++) {
-            int updated = itemRepository.updateOrder(
-                    orderedIds.get(index),
-                    temporaryStart + index
-            );
-
-            if (updated != 1) {
-                throw new ApiException(
-                        HttpStatus.CONFLICT,
-                        "Danh sách hoạt động đã thay đổi, vui lòng thử lại"
-                );
-            }
-        }
-
-        // Giai đoạn 2: đưa về thứ tự liên tiếp 1, 2, 3...
-        for (int index = 0; index < orderedIds.size(); index++) {
-            int updated = itemRepository.updateOrder(
-                    orderedIds.get(index),
-                    index + 1
-            );
-
-            if (updated != 1) {
-                throw new ApiException(
-                        HttpStatus.CONFLICT,
-                        "Không thể cập nhật thứ tự hoạt động"
-                );
-            }
-        }
-
-        // Bulk update không đồng bộ entity đã nạp vào bộ nhớ.
-        // Clear để lần đọc tiếp theo lấy lại thứ tự mới từ database.
-        entityManager.clear();
     }
 
-    /**
-     * Kiểm tra quyền sở hữu và trạng thái lịch trình.
-     *
-     * Khi ghi dữ liệu, khóa TravelPlan TRƯỚC khi khóa ItineraryDay.
-     * Đây là cùng thứ tự khóa với TripProgressService.startDay()
-     * và ItineraryService.create(), tránh sửa hoạt động trong lúc
-     * request khác bắt đầu chuyến đi hoặc tạo phiên bản mới.
-     */
-    private ItineraryDay requireDay(
-            Long userId,
-            Long dayId,
-            boolean forEditing
-    ) {
-        ItineraryDay day = dayRepository.findById(dayId)
-                .orElseThrow(() -> new ApiException(
-                        HttpStatus.NOT_FOUND,
-                        "Không tìm thấy ngày trong lịch trình"
-                ));
+    // =====================================================
+    // 11. ĐÁNH LẠI THỨ TỰ HOẠT ĐỘNG
+    // =====================================================
 
-        Long planId = day.getItinerary().getPlan().getPlanId();
+    private void renumber(List<ItineraryItem> rows) {
 
-        if (forEditing) {
-            // Phải khóa TravelPlan trước khi kiểm tra đã bắt đầu hay chưa.
-            // Nếu không, request bắt đầu chuyến đi có thể chạy song song
-            // với request sửa/xóa/sắp xếp hoạt động.
-            TravelPlan lockedPlan = planRepository.lockById(planId)
-                    .orElseThrow(() -> new ApiException(
-                            HttpStatus.NOT_FOUND,
-                            "Không tìm thấy ngày trong lịch trình"
-                    ));
+        boolean changed = false;
 
-            if (!lockedPlan.getUser().getUserId().equals(userId)) {
-                throw new ApiException(
-                        HttpStatus.NOT_FOUND,
-                        "Không tìm thấy ngày trong lịch trình"
-                );
-            }
+        for (int i = 0; i < rows.size(); i++) {
 
-            day = dayRepository.lockByDayId(dayId)
-                    .orElseThrow(() -> new ApiException(
-                            HttpStatus.NOT_FOUND,
-                            "Không tìm thấy ngày trong lịch trình"
-                    ));
-
-            if (!"ACTIVE".equals(day.getItinerary().getStatus())) {
-                throw new ApiException(
-                        HttpStatus.CONFLICT,
-                        "Chỉ được chỉnh sửa lịch trình ACTIVE"
-                );
-            }
-
-            // Khóa theo từng ngày: chỉ chặn khi cả chuyến đã kết thúc/hủy hoặc chính ngày này đã bắt đầu/hoàn thành.
-            // Các ngày chưa bắt đầu (NOT_STARTED) như Ngày 2, Ngày 3 vẫn được thêm/sửa hoạt động bình thường.
-            if ("COMPLETED".equals(lockedPlan.getStatus())
-                    || "CANCELLED".equals(lockedPlan.getStatus())) {
-                throw new ApiException(
-                        HttpStatus.CONFLICT,
-                        "Không thể chỉnh sửa hoạt động khi chuyến đi đã hoàn thành hoặc đã hủy"
-                );
-            }
-
-            boolean tripFinished = tripProgressRepository
-                    .findByItineraryPlanPlanIdOrderByProgressIdAsc(planId)
-                    .stream()
-                    .anyMatch(progress ->
-                            progress.getCompletedAt() != null
-                                    || "COMPLETED".equals(progress.getStatus())
-                                    || "CANCELLED".equals(progress.getStatus())
-                    );
-
-            if (tripFinished) {
-                throw new ApiException(
-                        HttpStatus.CONFLICT,
-                        "Chuyến đi đã kết thúc, không thể chỉnh sửa hoạt động"
-                );
-            }
-
-            boolean dayLocked = dayProgressRepository.existsByDayDayIdAndStatusIn(
-                    dayId,
-                    Set.of("IN_PROGRESS", "COMPLETED")
-            );
-
-            if (dayLocked) {
-                throw new ApiException(
-                        HttpStatus.CONFLICT,
-                        "Ngày này đang diễn ra hoặc đã hoàn thành, không thể chỉnh sửa hoạt động"
-                );
-            }
-        } else {
-            Long ownerId = day.getItinerary()
-                    .getPlan()
-                    .getUser()
-                    .getUserId();
-
-            if (!ownerId.equals(userId)) {
-                throw new ApiException(
-                        HttpStatus.NOT_FOUND,
-                        "Không tìm thấy ngày trong lịch trình"
-                );
+            if (rows.get(i).getItemOrder() != i + 1) {
+                changed = true;
+                break;
             }
         }
 
-        return day;
+        if (!changed) {
+            return;
+        }
+
+        int max = maxOrder(rows);
+
+        if ((long) max + rows.size() > Integer.MAX_VALUE) {
+            throw conflict(
+                    "Không thể đánh lại số thứ tự hoạt động."
+            );
+        }
+
+        // Giai đoạn 1 - Đưa về thứ tự tạm
+        // Tránh vi phạm UNIQUE(day_id, item_order)
+        for (int i = 0; i < rows.size(); i++) {
+
+            rows.get(i).setItemOrder(
+                    max + i + 1
+            );
+        }
+
+        items.flush();
+
+        // Giai đoạn 2 - Đưa về thứ tự chính thức
+        for (int i = 0; i < rows.size(); i++) {
+
+            rows.get(i).setItemOrder(i + 1);
+        }
+
+        items.flush();
     }
 
-    // Kiểm tra hoạt động có thuộc đúng ngày hay không
+    // =====================================================
+    // 12. KIỂM TRA HOẠT ĐỘNG
+    // =====================================================
+
     private ItineraryItem requireItem(
-            Long dayId,
+            Change change,
             Long itemId
     ) {
-        ItineraryItem item = itemRepository.findById(itemId)
+        ItineraryItem item = change.rows()
+                .stream()
+                .filter(i ->
+                        Objects.equals(
+                                i.getItemId(),
+                                itemId
+                        )
+                )
+                .findFirst()
                 .orElseThrow(() -> new ApiException(
                         HttpStatus.NOT_FOUND,
-                        "Không tìm thấy hoạt động"
+                        "Không tìm thấy hoạt động trong ngày này."
                 ));
 
-        if (!item.getDay().getDayId().equals(dayId)) {
-            throw new ApiException(
-                    HttpStatus.NOT_FOUND,
-                    "Không tìm thấy hoạt động trong ngày này"
+        if (items.countActivityProgressForItem(itemId) > 0) {
+            throw conflict(
+                    "Hoạt động đã có dữ liệu theo dõi tiến độ."
             );
         }
 
         return item;
     }
 
-    // Chỉ cho phép thêm địa điểm đang ACTIVE
-    private Place requireActivePlace(Long placeId) {
-        Place place = placeRepository.findById(placeId)
+    // =====================================================
+    // 13. KIỂM TRA ĐỊA ĐIỂM
+    // =====================================================
+
+    private Place requirePlace(
+            TravelPlan plan,
+            Long placeId
+    ) {
+        if (placeId == null) {
+            throw invalid(
+                    "Vui lòng chọn địa điểm."
+            );
+        }
+
+        Place place = places.findById(placeId)
                 .orElseThrow(() -> new ApiException(
                         HttpStatus.NOT_FOUND,
-                        "Không tìm thấy địa điểm"
+                        "Không tìm thấy địa điểm."
                 ));
 
         if (!"ACTIVE".equals(place.getStatus())) {
-            throw new ApiException(
-                    HttpStatus.BAD_REQUEST,
-                    "Địa điểm chưa được kích hoạt"
+            throw invalid(
+                    "Địa điểm chưa hoạt động."
+            );
+        }
+
+        // Kiểm tra địa điểm thuộc phạm vi chuyến đi
+        if (!plan.includesProvince(place.getProvince())) {
+            throw invalid(
+                    "Địa điểm phải thuộc tỉnh/thành của chuyến đi."
             );
         }
 
         return place;
     }
 
-    // Phương tiện là tùy chọn
-    private TransportMode findTransport(Long transportModeId) {
-        if (transportModeId == null) {
+    // =====================================================
+    // 14. KIỂM TRA PHƯƠNG TIỆN
+    // =====================================================
+
+    private TransportMode findMode(Long id) {
+
+        if (id == null) {
             return null;
         }
 
-        return transportRepository.findById(transportModeId)
+        return modes.findById(id)
                 .orElseThrow(() -> new ApiException(
                         HttpStatus.NOT_FOUND,
-                        "Không tìm thấy phương tiện di chuyển"
+                        "Không tìm thấy phương tiện."
                 ));
     }
 
-    // Kiểm tra thời gian theo ràng buộc Backend
+    // =====================================================
+    // 15. KIỂM TRA THỜI GIAN
+    // =====================================================
+
     private void validateTimes(
-            LocalTime startTime,
-            LocalTime endTime
+            LocalTime start,
+            LocalTime end
     ) {
-        if (
-                startTime != null &&
-                        endTime != null &&
-                        !endTime.isAfter(startTime)
-        ) {
-            throw new ApiException(
-                    HttpStatus.BAD_REQUEST,
-                    "Giờ kết thúc phải sau giờ bắt đầu"
+        // Cho phép hoạt động chưa xếp được giờ
+        // nhưng phải để trống cả hai giá trị
+        if ((start == null) != (end == null)) {
+
+            throw invalid(
+                    "Hãy nhập đủ giờ bắt đầu và kết thúc hoặc để trống cả hai."
+            );
+        }
+
+        if (start != null && !end.isAfter(start)) {
+
+            throw invalid(
+                    "Giờ kết thúc phải sau giờ bắt đầu."
             );
         }
     }
 
-    // Chuyển entity thành response
-    private ItineraryItemDtos.ItemResponse toResponse(
-            ItineraryItem item
+    // =====================================================
+    // 16. KIỂM TRA TRẠNG THÁI CHUYẾN ĐI
+    // =====================================================
+
+    private boolean finished(String status) {
+
+        return "COMPLETED".equals(status)
+                || "CANCELLED".equals(status);
+    }
+
+    // =====================================================
+    // 17. KIỂM TRA QUYỀN SỞ HỮU
+    // =====================================================
+
+    private void checkOwner(
+            Long userId,
+            TravelPlan plan
     ) {
+        if (
+                userId == null
+                        || !userId.equals(
+                        plan.getUser().getUserId()
+                )
+        ) {
+            throw missingDay();
+        }
+    }
+
+    // =====================================================
+    // 18. XỬ LÝ NGOẠI LỆ
+    // =====================================================
+
+    private ApiException missingDay() {
+
+        return new ApiException(
+                HttpStatus.NOT_FOUND,
+                "Không tìm thấy ngày trong lịch trình."
+        );
+    }
+
+    private ApiException invalid(String message) {
+
+        return new ApiException(
+                HttpStatus.BAD_REQUEST,
+                message
+        );
+    }
+
+    private ApiException conflict(String message) {
+
+        return new ApiException(
+                HttpStatus.CONFLICT,
+                message
+        );
+    }
+
+    // =====================================================
+    // 19. CHUYỂN ENTITY THÀNH RESPONSE
+    // =====================================================
+
+    private ItemResponse response(ItineraryItem item) {
+
         TransportMode mode = item.getTransportMode();
 
-        return new ItineraryItemDtos.ItemResponse(
+        return new ItemResponse(
                 item.getItemId(),
                 item.getDay().getDayId(),
                 item.getItemOrder(),
+
                 item.getPlace().getPlaceId(),
                 item.getPlace().getName(),
+
                 item.getStartTime(),
                 item.getEndTime(),
                 item.getEstimatedCost(),
-                mode == null ? null : mode.getTransportModeId(),
-                mode == null ? null : mode.getName(),
+
+                mode == null
+                        ? null
+                        : mode.getTransportModeId(),
+
+                mode == null
+                        ? null
+                        : mode.getName(),
+
                 item.getTravelTimeMinutes(),
                 item.getNotes(),
                 item.getStatus()
         );
-    }
-
-    private List<ItineraryItemDtos.ItemResponse> loadResponses(
-            Long dayId
-    ) {
-        List<ItineraryItemDtos.ItemResponse> result =
-                new ArrayList<>();
-
-        for (ItineraryItem item :
-                itemRepository.findOrderedByDayId(dayId)) {
-            result.add(toResponse(item));
-        }
-
-        return result;
     }
 }

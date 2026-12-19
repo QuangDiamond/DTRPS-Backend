@@ -1,217 +1,216 @@
-
 package com.dtrps.modules.itinerary.service;
 
 import com.dtrps.exception.ApiException;
-
-import com.dtrps.modules.itinerary.dto.ItineraryOverviewDtos;
-
+import com.dtrps.modules.itinerary.dto.ItineraryOverviewDtos.ActivityResponse;
+import com.dtrps.modules.itinerary.dto.ItineraryOverviewDtos.DayResponse;
+import com.dtrps.modules.itinerary.dto.ItineraryOverviewDtos.OverviewResponse;
 import com.dtrps.modules.itinerary.entity.Itinerary;
 import com.dtrps.modules.itinerary.entity.ItineraryDay;
 import com.dtrps.modules.itinerary.entity.ItineraryItem;
 import com.dtrps.modules.itinerary.entity.TravelPlan;
-
-import com.dtrps.modules.itinerary.repository.ItineraryRepository;
 import com.dtrps.modules.itinerary.repository.ItineraryDayRepository;
 import com.dtrps.modules.itinerary.repository.ItineraryItemRepository;
+import com.dtrps.modules.itinerary.repository.ItineraryRepository;
 import com.dtrps.modules.itinerary.repository.ItinerarySummaryRepository;
-
+import com.dtrps.modules.itinerary.repository.ItinerarySummaryRepository.DaySummary;
 import com.dtrps.modules.poi.entity.Place;
 import com.dtrps.modules.poi.entity.PlaceImage;
 import com.dtrps.modules.poi.entity.TransportMode;
 import com.dtrps.modules.poi.repository.PlaceImageRepository;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
-
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 @Service
+@Transactional(readOnly = true)
 public class ItineraryOverviewService {
 
-    private final ItineraryRepository itineraryRepository;
-    private final ItineraryDayRepository dayRepository;
-    private final ItineraryItemRepository itemRepository;
-    private final ItinerarySummaryRepository summaryRepository;
-    private final PlaceImageRepository placeImageRepository;
+    // =====================================================
+    // CÁC DẤU HIỆU NHẬN BIẾT CẢNH BÁO CỦA HỆ THỐNG
+    // =====================================================
+
+    private static final String MARK =
+            "[Cảnh báo lịch trình]";
+
+    private static final Pattern AREA = Pattern.compile(
+            "Lịch (?:ban đầu )?có chặng dài giữa khu vực "
+    );
+
+    private static final String TOTAL =
+            "Tổng thời gian di chuyển dự kiến ";
+
+    private static final String MINIMUM =
+            "Thời gian di chuyển dự kiến ít nhất ";
+
+    private static final Pattern PENDING = Pattern.compile(
+            "\\d+ (?:hoạt động|địa điểm) chưa có khung giờ phù hợp\\..*"
+    );
+
+    // =====================================================
+    // REPOSITORIES
+    // =====================================================
+
+    private final ItineraryRepository itineraries;
+    private final ItineraryDayRepository days;
+    private final ItineraryItemRepository items;
+    private final ItinerarySummaryRepository summaries;
+    private final PlaceImageRepository images;
 
     public ItineraryOverviewService(
-            ItineraryRepository itineraryRepository,
-            ItineraryDayRepository dayRepository,
-            ItineraryItemRepository itemRepository,
-            ItinerarySummaryRepository summaryRepository,
-            PlaceImageRepository placeImageRepository
+            ItineraryRepository itineraries,
+            ItineraryDayRepository days,
+            ItineraryItemRepository items,
+            ItinerarySummaryRepository summaries,
+            PlaceImageRepository images
     ) {
-        this.itineraryRepository = itineraryRepository;
-        this.dayRepository = dayRepository;
-        this.itemRepository = itemRepository;
-        this.summaryRepository = summaryRepository;
-        this.placeImageRepository = placeImageRepository;
+        this.itineraries = itineraries;
+        this.days = days;
+        this.items = items;
+        this.summaries = summaries;
+        this.images = images;
     }
 
-    /**
-     * TASK 47
-     * Xem lịch trình ACTIVE và tổng chi phí.
-     */
-    @Transactional(readOnly = true)
-    public ItineraryOverviewDtos.OverviewResponse
-    getActiveOverview(
+    // =====================================================
+    // 1. LẤY LỊCH TRÌNH ACTIVE
+    // =====================================================
+
+    public OverviewResponse getActiveOverview(
             Long userId,
             Long planId
     ) {
-
-        Itinerary itinerary = itineraryRepository
+        Itinerary itinerary = itineraries
                 .findFirstByPlanPlanIdAndStatusOrderByVersionNumberDesc(
                         planId,
                         "ACTIVE"
                 )
-                .orElseThrow(() -> new ApiException(
-                        HttpStatus.NOT_FOUND,
-                        "Không tìm thấy lịch trình ACTIVE"
-                ));
+                .orElseThrow(this::notFound);
 
-        TravelPlan plan = itinerary.getPlan();
-
-        checkOwnerAndPlan(plan, userId, planId);
-
-        return buildOverview(itinerary);
+        return buildOverview(
+                userId,
+                planId,
+                itinerary
+        );
     }
 
-    /**
-     * TASK 47
-     * Xem một phiên bản lịch trình cụ thể.
-     *
-     * Cho phép xem ACTIVE và ARCHIVED,
-     * nhưng chỉ khi thuộc đúng kế hoạch và người dùng.
-     */
-    @Transactional(readOnly = true)
-    public ItineraryOverviewDtos.OverviewResponse
-    getOverviewById(
+    // =====================================================
+    // 2. LẤY MỘT PHIÊN BẢN LỊCH TRÌNH CỤ THỂ
+    // =====================================================
+
+    public OverviewResponse getOverviewById(
             Long userId,
             Long planId,
             Long itineraryId
     ) {
-
-        Itinerary itinerary = itineraryRepository
+        Itinerary itinerary = itineraries
                 .findById(itineraryId)
-                .orElseThrow(() -> new ApiException(
-                        HttpStatus.NOT_FOUND,
-                        "Không tìm thấy lịch trình"
-                ));
+                .orElseThrow(this::notFound);
 
-        TravelPlan plan = itinerary.getPlan();
-
-        checkOwnerAndPlan(plan, userId, planId);
-
-        return buildOverview(itinerary);
+        return buildOverview(
+                userId,
+                planId,
+                itinerary
+        );
     }
 
-    /**
-     * Kiểm tra lịch trình thuộc đúng kế hoạch
-     * và đúng tài khoản đang đăng nhập.
-     */
-    private void checkOwnerAndPlan(
-            TravelPlan plan,
+    // =====================================================
+    // 3. TỔNG HỢP TOÀN BỘ LỊCH TRÌNH
+    // =====================================================
+
+    private OverviewResponse buildOverview(
             Long userId,
-            Long planId
-    ) {
-
-        if (!Objects.equals(plan.getPlanId(), planId)) {
-            throw new ApiException(
-                    HttpStatus.NOT_FOUND,
-                    "Không tìm thấy lịch trình trong kế hoạch"
-            );
-        }
-
-        Long ownerId = plan.getUser().getUserId();
-
-        if (!Objects.equals(ownerId, userId)) {
-            throw new ApiException(
-                    HttpStatus.NOT_FOUND,
-                    "Không tìm thấy lịch trình trong kế hoạch"
-            );
-        }
-    }
-
-    /**
-     * Tổng hợp lịch trình, ngày, hoạt động
-     * và chi phí dựa trên các database view.
-     */
-    private ItineraryOverviewDtos.OverviewResponse buildOverview(
+            Long planId,
             Itinerary itinerary
     ) {
-
-        Long itineraryId = itinerary.getItineraryId();
         TravelPlan plan = itinerary.getPlan();
 
-        // Bước 1: Lấy các ngày trong lịch trình
-        List<ItineraryDay> days = dayRepository
+        // Kiểm tra quyền sở hữu kế hoạch
+        if (
+                userId == null
+                        || !Objects.equals(
+                        plan.getPlanId(),
+                        planId
+                )
+                        || !userId.equals(
+                        plan.getUser().getUserId()
+                )
+        ) {
+            throw notFound();
+        }
+
+        Long id = itinerary.getItineraryId();
+
+        // Lấy danh sách các ngày theo đúng thứ tự
+        List<ItineraryDay> trip = days
                 .findByItineraryItineraryIdOrderByDayNumberAsc(
-                        itineraryId
+                        id
                 );
 
-        // Bước 2: Lấy chi phí và ngày tham quan từ VIEW
-        List<ItinerarySummaryRepository.DaySummary> summaries =
-                summaryRepository.findDaySummaries(itineraryId);
+        // Lấy ngày tham quan và chi phí từ database view
+        Map<Long, DaySummary> byDay = new HashMap<>();
 
-        Map<Long, ItinerarySummaryRepository.DaySummary>
-                summaryByDayId = new HashMap<>();
+        for (DaySummary summary :
+                summaries.findDaySummaries(id)) {
 
-        for (
-                ItinerarySummaryRepository.DaySummary summary :
-                summaries
-        ) {
-            summaryByDayId.put(
+            byDay.put(
                     summary.dayId(),
                     summary
             );
         }
 
-        // Bước 3: Lấy tổng chi phí toàn chuyến từ VIEW
-        ItinerarySummaryRepository.CostSummary costSummary =
-                summaryRepository.findCostSummary(itineraryId)
-                        .orElseThrow(() -> new ApiException(
-                                HttpStatus.INTERNAL_SERVER_ERROR,
-                                "Không tìm thấy dữ liệu tổng hợp chi phí"
-                        ));
+        // Lấy tổng chi phí toàn bộ chuyến đi
+        var cost = summaries.findCostSummary(id)
+                .orElseThrow(() -> new ApiException(
+                        HttpStatus.INTERNAL_SERVER_ERROR,
+                        "Không tìm thấy dữ liệu tổng hợp chi phí."
+                ));
 
-        // Bước 4: Gom hoạt động các ngày và tải ảnh bìa theo lô (1 query tránh N+1)
-        Map<Long, List<ItineraryItem>> itemsByDayId = new HashMap<>();
+        // Gom hoạt động theo từng ngày
+        Map<Long, List<ItineraryItem>> rows =
+                new HashMap<>();
+
         Set<Long> placeIds = new HashSet<>();
-        for (ItineraryDay day : days) {
-            List<ItineraryItem> items = itemRepository.findOrderedByDayId(day.getDayId());
-            itemsByDayId.put(day.getDayId(), items);
-            for (ItineraryItem item : items) {
-                if (item.getPlace() != null && item.getPlace().getPlaceId() != null) {
-                    placeIds.add(item.getPlace().getPlaceId());
-                }
+
+        for (ItineraryDay day : trip) {
+
+            List<ItineraryItem> list =
+                    items.findOrderedByDayId(
+                            day.getDayId()
+                    );
+
+            rows.put(
+                    day.getDayId(),
+                    list
+            );
+
+            for (ItineraryItem item : list) {
+
+                placeIds.add(
+                        item.getPlace().getPlaceId()
+                );
             }
         }
 
-        Map<Long, String> coverByPlaceId = new HashMap<>();
-        if (!placeIds.isEmpty()) {
-            for (PlaceImage image : placeImageRepository.findForPlaces(placeIds)) {
-                if (image.getPlace() != null && image.getPlace().getPlaceId() != null) {
-                    coverByPlaceId.putIfAbsent(image.getPlace().getPlaceId(), image.getImageUrl());
-                }
-            }
-        }
+        // Lấy ảnh bìa của tất cả địa điểm trong một lần
+        Map<Long, String> covers = loadCovers(
+                placeIds
+        );
 
-        List<ItineraryOverviewDtos.DayResponse> dayResponses =
-                new ArrayList<>();
+        List<DayResponse> result = new ArrayList<>();
 
-        for (ItineraryDay day : days) {
+        // Tổng hợp từng ngày
+        for (ItineraryDay day : trip) {
 
-            ItinerarySummaryRepository.DaySummary summary =
-                    summaryByDayId.get(day.getDayId());
+            Long dayId = day.getDayId();
+
+            DaySummary summary = byDay.get(dayId);
 
             if (summary == null) {
+
                 throw new ApiException(
                         HttpStatus.INTERNAL_SERVER_ERROR,
                         "Thiếu dữ liệu tổng hợp cho ngày "
@@ -219,91 +218,432 @@ public class ItineraryOverviewService {
                 );
             }
 
-            List<ItineraryItem> items = itemsByDayId.getOrDefault(day.getDayId(), List.of());
-
-            List<ItineraryOverviewDtos.ActivityResponse>
-                    activityResponses = new ArrayList<>();
-
-            for (ItineraryItem item : items) {
-                activityResponses.add(toActivityResponse(item, coverByPlaceId));
-            }
-
-            // estimatedCost được lấy trực tiếp từ VIEW
-            ItineraryOverviewDtos.DayResponse dayResponse =
-                    new ItineraryOverviewDtos.DayResponse(
-                            day.getDayId(),
-                            day.getDayNumber(),
-                            summary.visitDate(),
-                            day.getTitle(),
-                            day.getNotes(),
-                            summary.estimatedCost(),
-                            activityResponses
-                    );
-
-            dayResponses.add(dayResponse);
+            result.add(
+                    toDay(
+                            day,
+                            summary,
+                            rows.get(dayId),
+                            covers
+                    )
+            );
         }
 
-        // Bước 5: Trả về response tổng hợp
-        return new ItineraryOverviewDtos.OverviewResponse(
-                itinerary.getItineraryId(),
+        // Trả dữ liệu tổng quan lịch trình
+        return new OverviewResponse(
+                id,
                 plan.getPlanId(),
                 plan.getTitle(),
                 plan.getDestination(),
+
                 itinerary.getTitle(),
                 itinerary.getVersionNumber(),
                 itinerary.getGenerationSource(),
                 itinerary.getStatus(),
-                costSummary.currency(),
+
+                cost.currency(),
                 itinerary.getNotes(),
+
                 plan.getStartDate(),
                 plan.getEndDate(),
                 plan.getBudget(),
-                costSummary.totalEstimatedCost(),
-                dayResponses
+
+                cost.totalEstimatedCost(),
+
+                result
         );
     }
 
-    /**
-     * Chuyển ItineraryItem thành ActivityResponse.
-     */
-    private ItineraryOverviewDtos.ActivityResponse
-    toActivityResponse(
-            ItineraryItem item,
-            Map<Long, String> coverByPlaceId
+    // =====================================================
+    // 4. LẤY ẢNH BÌA ĐỊA ĐIỂM
+    // =====================================================
+
+    private Map<Long, String> loadCovers(
+            Set<Long> placeIds
     ) {
+        Map<Long, String> covers = new HashMap<>();
 
-        Place place = item.getPlace();
-        TransportMode transport = item.getTransportMode();
-
-        Long transportModeId = null;
-        String transportModeName = null;
-
-        if (transport != null) {
-            transportModeId = transport.getTransportModeId();
-            transportModeName = transport.getName();
+        if (placeIds.isEmpty()) {
+            return covers;
         }
 
-        return new ItineraryOverviewDtos.ActivityResponse(
+        // Repository đã ưu tiên ảnh bìa trước các ảnh khác
+        for (PlaceImage image :
+                images.findForPlaces(placeIds)) {
+
+            String url = image.getImageUrl();
+
+            if (
+                    image.getPlace() != null
+                            && url != null
+                            && !url.isBlank()
+            ) {
+                covers.putIfAbsent(
+                        image.getPlace().getPlaceId(),
+                        url
+                );
+            }
+        }
+
+        return covers;
+    }
+
+    // =====================================================
+    // 5. TỔNG HỢP LỊCH TRÌNH CỦA TỪNG NGÀY
+    // =====================================================
+
+    private DayResponse toDay(
+            ItineraryDay day,
+            DaySummary summary,
+            List<ItineraryItem> rows,
+            Map<Long, String> covers
+    ) {
+        List<ActivityResponse> activities =
+                new ArrayList<>();
+
+        // Loại bỏ cảnh báo trùng lặp và giữ thứ tự
+        Set<String> warnings = new LinkedHashSet<>();
+
+        boolean hasPrevious = false;
+
+        // Số hoạt động chưa có giờ
+        int pending = 0;
+
+        // Số chặng chưa xác định được thời gian
+        int unknown = 0;
+
+        // Tổng thời gian di chuyển đã biết
+        long minutes = 0;
+
+        // Duyệt theo itemOrder để giữ thứ tự kéo thả
+        for (ItineraryItem item : rows) {
+
+            boolean planned =
+                    "PLANNED".equals(item.getStatus());
+
+            boolean timed =
+                    item.getStartTime() != null
+                            && item.getEndTime() != null;
+
+            boolean scheduled =
+                    planned && timed;
+
+            boolean first =
+                    scheduled && !hasPrevious;
+
+            // Đếm hoạt động chưa có khung giờ
+            if (planned && !timed) {
+                pending++;
+            }
+
+            // Chỉ tính thời gian giữa những hoạt động
+            // đã có khung giờ và còn trong kế hoạch
+            if (scheduled) {
+
+                if (hasPrevious) {
+
+                    Integer travel =
+                            item.getTravelTimeMinutes();
+
+                    if (travel == null) {
+
+                        unknown++;
+
+                    } else {
+
+                        minutes += travel;
+                    }
+                }
+
+                hasPrevious = true;
+            }
+
+            // Tách cảnh báo di chuyển giữa các khu vực
+            // khỏi ghi chú cá nhân của hoạt động
+            String notes = activityNotes(
+                    item.getNotes(),
+                    warnings,
+                    scheduled
+            );
+
+            activities.add(
+                    toActivity(
+                            item,
+                            covers,
+                            notes,
+                            timed,
+                            first
+                    )
+            );
+        }
+
+        // Kiểm tra và tổng hợp cảnh báo của cả ngày
+        addDayWarnings(
+                warnings,
+                day.getNotes(),
+                minutes,
+                unknown,
+                pending
+        );
+
+        return new DayResponse(
+                day.getDayId(),
+                day.getDayNumber(),
+                summary.visitDate(),
+                day.getTitle(),
+
+                warnings.isEmpty()
+                        ? null
+                        : String.join("\n", warnings),
+
+                summary.estimatedCost(),
+
+                activities
+        );
+    }
+
+    // =====================================================
+    // 6. KIỂM TRA CẢNH BÁO CỦA TỪNG NGÀY
+    // =====================================================
+
+    private void addDayWarnings(
+            Set<String> warnings,
+            String saved,
+            long minutes,
+            int unknown,
+            int pending
+    ) {
+        // Kiểm tra tổng thời gian di chuyển vượt ngưỡng
+        boolean longDay =
+                minutes
+                        > TravelDistanceMatrixService.DAILY_TRAVEL_WARNING;
+
+        String duration =
+                (unknown > 0 ? MINIMUM : TOTAL)
+                        + minutes
+                        + " phút.";
+
+        String travelNote =
+                duration
+                        + " Các địa điểm có thể ở xa nhau.";
+
+        String pendingNote =
+                pending
+                        + " hoạt động chưa có khung giờ phù hợp.";
+
+        // Đối chiếu cảnh báo đã lưu với dữ liệu hiện tại
+        for (String text :
+                Objects.toString(saved, "")
+                        .lines()
+                        .toList()) {
+
+            String line = text.strip();
+
+            if (line.isEmpty()) {
+                continue;
+            }
+
+            // Chỉ giữ cảnh báo thời gian nếu số phút còn đúng
+            if (
+                    line.startsWith(TOTAL)
+                            || line.startsWith(MINIMUM)
+            ) {
+
+                if (line.startsWith(duration)) {
+                    travelNote = line;
+                }
+
+            } else if (
+                    PENDING.matcher(line).matches()
+            ) {
+
+                // Kiểm tra số điểm chưa được xếp giờ
+                if (line.startsWith(pending + " ")) {
+                    pendingNote = line;
+                }
+
+            } else {
+
+                // Giữ lại các cảnh báo khác
+                warnings.add(line);
+            }
+        }
+
+        // Tổng thời gian di chuyển trong ngày quá lớn
+        if (longDay) {
+            warnings.add(travelNote);
+        }
+
+        // Thiếu dữ liệu thời gian di chuyển
+        if (unknown > 0) {
+
+            warnings.add(
+                    "Có "
+                            + unknown
+                            + " chặng chưa rõ thời gian di chuyển."
+            );
+        }
+
+        // Vẫn còn hoạt động chưa có khung giờ
+        if (pending > 0) {
+            warnings.add(pendingNote);
+        }
+    }
+
+    // =====================================================
+    // 7. XỬ LÝ CẢNH BÁO GIỮA CÁC KHU VỰC XA NHAU
+    // =====================================================
+
+    private String activityNotes(
+            String raw,
+            Set<String> warnings,
+            boolean scheduled
+    ) {
+        // Giữ nguyên ghi chú cá nhân nếu không có cảnh báo
+        if (raw == null || !raw.contains(MARK)) {
+            return raw;
+        }
+
+        List<String> kept = new ArrayList<>();
+
+        for (String line : raw.split("\\R", -1)) {
+
+            // Chỉ xử lý dòng có dấu hiệu cảnh báo hệ thống
+            if (!line.startsWith(MARK)) {
+
+                kept.add(line);
+
+                continue;
+            }
+
+            String message = line
+                    .substring(MARK.length())
+                    .strip();
+
+            Matcher area = AREA.matcher(message);
+
+            // Cảnh báo riêng của hoạt động được giữ nguyên
+            if (!area.find()) {
+
+                kept.add(line);
+
+                continue;
+            }
+
+            // Giữ cảnh báo riêng của địa điểm
+            String local = message
+                    .substring(0, area.start())
+                    .strip();
+
+            if (!local.isEmpty()) {
+
+                kept.add(
+                        MARK + " " + local
+                );
+            }
+
+            // Đưa cảnh báo đi qua nhiều khu vực xa nhau
+            // lên phần cảnh báo chung của ngày
+            if (scheduled) {
+
+                warnings.add(
+                        message.substring(
+                                area.start()
+                        ).strip()
+                );
+            }
+        }
+
+        String notes = String.join(
+                "\n",
+                kept
+        );
+
+        return notes.isBlank()
+                ? null
+                : notes;
+    }
+
+    // =====================================================
+    // 8. CHUYỂN HOẠT ĐỘNG THÀNH RESPONSE
+    // =====================================================
+
+    private ActivityResponse toActivity(
+            ItineraryItem item,
+            Map<Long, String> covers,
+            String notes,
+            boolean timed,
+            boolean first
+    ) {
+        Place place = item.getPlace();
+
+        TransportMode mode = item.getTransportMode();
+
+        Integer travel =
+                item.getTravelTimeMinutes();
+
+        Long distance =
+                item.getTravelDistanceMeters();
+
+        // Hoạt động chưa có giờ thì chưa có chặng di chuyển
+        if (!timed) {
+
+            mode = null;
+            travel = null;
+            distance = null;
+
+        } else if (first) {
+
+            // Điểm tham quan đầu tiên trong ngày
+            mode = null;
+            travel = 0;
+            distance = 0L;
+        }
+
+        return new ActivityResponse(
                 item.getItemId(),
                 item.getItemOrder(),
+
                 place.getPlaceId(),
                 place.getName(),
                 place.getAddress(),
-                coverByPlaceId.get(place.getPlaceId()),
 
-                // BƯỚC 14: Tọa độ thật của điểm đến
+                covers.get(place.getPlaceId()),
+
                 place.getLatitude(),
                 place.getLongitude(),
 
                 item.getStartTime(),
                 item.getEndTime(),
+
                 item.getEstimatedCost(),
-                transportModeId,
-                transportModeName,
-                item.getTravelTimeMinutes(),
-                item.getNotes(),
+
+                mode == null
+                        ? null
+                        : mode.getTransportModeId(),
+
+                mode == null
+                        ? null
+                        : mode.getName(),
+
+                travel,
+
+                notes,
+
                 item.getStatus(),
-                item.getTravelDistanceMeters()
+
+                distance
+        );
+    }
+
+    // =====================================================
+    // 9. XỬ LÝ NGOẠI LỆ
+    // =====================================================
+
+    private ApiException notFound() {
+
+        return new ApiException(
+                HttpStatus.NOT_FOUND,
+                "Không tìm thấy lịch trình trong kế hoạch."
         );
     }
 }
