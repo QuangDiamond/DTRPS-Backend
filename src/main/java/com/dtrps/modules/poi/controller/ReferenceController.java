@@ -1,12 +1,17 @@
 
 package com.dtrps.modules.poi.controller;
 
+import com.dtrps.modules.itinerary.dto.FormOptionDtos.FormOptionResponse;
+import com.dtrps.modules.itinerary.dto.PreferenceQuestionDtos.QuestionResponse;
+import com.dtrps.modules.itinerary.service.FormOptionService;
+import com.dtrps.modules.itinerary.service.PreferenceQuestionService;
 import com.dtrps.modules.poi.dto.CategoryGroupResponse;
 import com.dtrps.modules.poi.dto.ProvinceResponse;
 import com.dtrps.modules.poi.dto.ReferenceItem;
 import com.dtrps.modules.poi.service.ReferenceDataService;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -16,10 +21,28 @@ import org.springframework.web.bind.annotation.RestController;
 public class ReferenceController {
 
     private final ReferenceDataService referenceDataService;
+    private final FormOptionService formOptionService;
+    private final PreferenceQuestionService preferenceQuestionService;
 
     public ReferenceController(
-            ReferenceDataService referenceDataService) {
+            ReferenceDataService referenceDataService,
+            FormOptionService formOptionService,
+            PreferenceQuestionService preferenceQuestionService) {
         this.referenceDataService = referenceDataService;
+        this.formOptionService = formOptionService;
+        this.preferenceQuestionService = preferenceQuestionService;
+    }
+
+    /** Companion type, budget tier, travel pace, dining style... admin-managed, one group at a time. */
+    @GetMapping("/form-options/{groupCode}")
+    public List<FormOptionResponse> formOptions(@PathVariable String groupCode) {
+        return formOptionService.list(groupCode);
+    }
+
+    /** The "personalization" preference questions and their answer options, admin-managed. */
+    @GetMapping("/preference-questions")
+    public List<QuestionResponse> preferenceQuestions() {
+        return preferenceQuestionService.list();
     }
 
     @GetMapping("/provinces")

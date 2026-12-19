@@ -9,7 +9,6 @@ import com.dtrps.modules.itinerary.entity.PlanPlace;
 import com.dtrps.modules.itinerary.repository.ItineraryItemRepository;
 import com.dtrps.modules.itinerary.repository.ItineraryRepository;
 import com.dtrps.modules.itinerary.repository.ItinerarySummaryRepository;
-import com.dtrps.modules.itinerary.repository.PlanInterestRepository;
 import com.dtrps.modules.itinerary.repository.PlanPlaceRepository;
 import com.dtrps.modules.itinerary.repository.TravelPlanRepository;
 import com.dtrps.modules.itinerary.repository.TripDayProgressRepository;
@@ -80,15 +79,7 @@ public class TravelPlanService {
     /** Số địa điểm tối đa lấy ảnh bìa cho dải ảnh tự chuyển ở danh sách kế hoạch. */
     private static final int MAX_COVER_IMAGES = 5;
 
-    private static final Set<String> EXPERIENCE_CODES = Set.of(
-            "PURPOSE_RELAX", "PURPOSE_ADVENTURE", "PURPOSE_BOND", "PURPOSE_FUN", "PURPOSE_CULTURE", "PURPOSE_ROMANCE",
-            "STYLE_QUIET", "STYLE_ACTIVE", "STYLE_FREE", "STYLE_PLANNED", "STYLE_COMFORT", "STYLE_LOCAL",
-            "EXPERIENCE_NATURE", "EXPERIENCE_FOOD", "EXPERIENCE_PHOTO", "EXPERIENCE_OUTDOOR", "EXPERIENCE_ART_CULTURE", "EXPERIENCE_WELLNESS",
-            "MEMORY_PHOTOS", "MEMORY_STORIES", "MEMORY_UNFORGETTABLE", "MEMORY_TOGETHER"
-    );
-
     private final TravelPlanRepository planRepository;
-    private final PlanInterestRepository planInterestRepository;
     private final ItineraryRepository itineraryRepository;
     private final ItineraryItemRepository itineraryItemRepository;
     private final ItinerarySummaryRepository itinerarySummaryRepository;
@@ -101,10 +92,11 @@ public class TravelPlanService {
     private final PlaceCategoryRepository categoryRepository;
     private final WeatherNotificationService weatherNotificationService;
     private final ProvinceRepository provinceRepository;
+    private final FormOptionService formOptionService;
+    private final PreferenceQuestionService preferenceQuestionService;
 
     public TravelPlanService(
             TravelPlanRepository planRepository,
-            PlanInterestRepository planInterestRepository,
             ItineraryRepository itineraryRepository,
             ItineraryItemRepository itineraryItemRepository,
             ItinerarySummaryRepository itinerarySummaryRepository,
@@ -116,10 +108,11 @@ public class TravelPlanService {
             UserRepository userRepository,
             PlaceCategoryRepository categoryRepository,
             WeatherNotificationService weatherNotificationService,
-            ProvinceRepository provinceRepository) {
+            ProvinceRepository provinceRepository,
+            FormOptionService formOptionService,
+            PreferenceQuestionService preferenceQuestionService) {
 
         this.planRepository = planRepository;
-        this.planInterestRepository = planInterestRepository;
         this.itineraryRepository = itineraryRepository;
         this.itineraryItemRepository = itineraryItemRepository;
         this.itinerarySummaryRepository = itinerarySummaryRepository;
@@ -132,6 +125,8 @@ public class TravelPlanService {
         this.categoryRepository = categoryRepository;
         this.weatherNotificationService = weatherNotificationService;
         this.provinceRepository = provinceRepository;
+        this.formOptionService = formOptionService;
+        this.preferenceQuestionService = preferenceQuestionService;
     }
 
     // =========================================================
@@ -298,7 +293,6 @@ public class TravelPlanService {
         planRepository.deleteItineraryDaysByPlanId(planId);
         planRepository.deleteItinerariesByPlanId(planId);
         planRepository.deletePlanPlacesByPlanId(planId);
-        planInterestRepository.deleteByPlanId(planId);
         planRepository.deleteTripFeedbackByPlanId(planId);
         planRepository.deletePlanById(planId);
     }
@@ -486,6 +480,18 @@ public class TravelPlanService {
                 throw new ApiException(HttpStatus.BAD_REQUEST, "Loại lưu trú không hợp lệ.");
             }
         }
+        if (!options.selectedDiningStyles().isEmpty()) {
+            Set<String> diningStyles = formOptionService.validCodes("DINING_STYLE");
+            if (!diningStyles.containsAll(options.selectedDiningStyles())) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "Phong cách ăn uống không hợp lệ.");
+            }
+        }
+        if (!options.selectedTransports().isEmpty()) {
+            Set<String> transports = formOptionService.validCodes("TRANSPORT");
+            if (!transports.containsAll(options.selectedTransports())) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "Phương tiện không hợp lệ.");
+            }
+        }
         plan.setDestination(provinces.get(0).getName());
         plan.setRecommendationOptions(options);
     }
@@ -533,6 +539,10 @@ public class TravelPlanService {
                 new ArrayList<>(
                         validateCategoryCodes(fields.categoryCodes())));
 
+        if (fields.travelPace() != null
+                && !formOptionService.validCodes("PACE").contains(fields.travelPace())) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Nhịp độ chuyến đi không hợp lệ.");
+        }
         plan.setTravelPace(
                 fields.travelPace() == null
                         ? "BALANCED"
@@ -543,14 +553,15 @@ public class TravelPlanService {
     // HÀM PHỤ — DANH MỤC TRẢI NGHIỆM
     // =========================================================
 
-    private static List<String> validateExperiencePreferences(List<String> codes) {
-        if (codes.size() > EXPERIENCE_CODES.size()) {
+    private List<String> validateExperiencePreferences(List<String> codes) {
+        Set<String> validCodes = preferenceQuestionService.validCodes();
+        if (codes.size() > validCodes.size()) {
             throw new ApiException(HttpStatus.BAD_REQUEST,
-                    "Chỉ được chọn tối đa " + EXPERIENCE_CODES.size() + " sở thích trải nghiệm");
+                    "Chỉ được chọn tối đa " + validCodes.size() + " sở thích trải nghiệm");
         }
         checkCodeList(codes, "Sở thích trải nghiệm");
         for (String code : codes) {
-            if (!EXPERIENCE_CODES.contains(code)) {
+            if (!validCodes.contains(code)) {
                 throw new ApiException(HttpStatus.BAD_REQUEST,
                         "Sở thích trải nghiệm không hợp lệ: " + code);
             }

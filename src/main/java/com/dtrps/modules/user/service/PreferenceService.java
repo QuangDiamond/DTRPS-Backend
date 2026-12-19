@@ -1,6 +1,7 @@
 package com.dtrps.modules.user.service;
 
 import com.dtrps.exception.ApiException;
+import com.dtrps.modules.itinerary.service.PreferenceQuestionService;
 import com.dtrps.modules.poi.repository.PlaceCategoryRepository;
 import com.dtrps.modules.poi.repository.SpecialNeedRepository;
 import com.dtrps.modules.user.dto.PreferenceResponse;
@@ -20,31 +21,23 @@ import org.springframework.transaction.annotation.Transactional;
 public class PreferenceService {
   private static final String UNKNOWN_OPTION = "Lựa chọn không hợp lệ";
 
-  /** Cùng bộ mã với {@code TravelPlanService.EXPERIENCE_CODES} — câu hỏi cá nhân hóa dùng chung. */
-  private static final Set<String> EXPERIENCE_CODES =
-      Set.of(
-          "PURPOSE_RELAX", "PURPOSE_ADVENTURE", "PURPOSE_BOND", "PURPOSE_FUN", "PURPOSE_CULTURE",
-          "PURPOSE_ROMANCE",
-          "STYLE_QUIET", "STYLE_ACTIVE", "STYLE_FREE", "STYLE_PLANNED", "STYLE_COMFORT",
-          "STYLE_LOCAL",
-          "EXPERIENCE_NATURE", "EXPERIENCE_FOOD", "EXPERIENCE_PHOTO", "EXPERIENCE_OUTDOOR",
-          "EXPERIENCE_ART_CULTURE", "EXPERIENCE_WELLNESS",
-          "MEMORY_PHOTOS", "MEMORY_STORIES", "MEMORY_UNFORGETTABLE", "MEMORY_TOGETHER");
-
   private final PreferenceRepository preferenceRepository;
   private final UserRepository userRepository;
   private final PlaceCategoryRepository categoryRepository;
   private final SpecialNeedRepository specialNeedRepository;
+  private final PreferenceQuestionService preferenceQuestionService;
 
   public PreferenceService(
       PreferenceRepository preferenceRepository,
       UserRepository userRepository,
       PlaceCategoryRepository categoryRepository,
-      SpecialNeedRepository specialNeedRepository) {
+      SpecialNeedRepository specialNeedRepository,
+      PreferenceQuestionService preferenceQuestionService) {
     this.preferenceRepository = preferenceRepository;
     this.userRepository = userRepository;
     this.categoryRepository = categoryRepository;
     this.specialNeedRepository = specialNeedRepository;
+    this.preferenceQuestionService = preferenceQuestionService;
   }
 
   @Transactional(readOnly = true)
@@ -68,9 +61,10 @@ public class PreferenceService {
     return PreferenceResponse.from(preferenceRepository.save(preference));
   }
 
-  private static List<String> validateExperiencePreferences(List<String> codes) {
+  private List<String> validateExperiencePreferences(List<String> codes) {
+    Set<String> validCodes = preferenceQuestionService.validCodes();
     for (String code : codes) {
-      if (!EXPERIENCE_CODES.contains(code)) {
+      if (!validCodes.contains(code)) {
         throw new ApiException(HttpStatus.BAD_REQUEST, UNKNOWN_OPTION);
       }
     }
