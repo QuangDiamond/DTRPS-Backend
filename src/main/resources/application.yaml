@@ -97,7 +97,7 @@ app:
     checksum-key: ${PAYOS_CHECKSUM_KEY:}
     base-url: ${PAYOS_BASE_URL:https://api-merchant.payos.vn}
     # Where PayOS sends the partner back after paying
-    web-url: ${APP_WEB_URL:http://localhost:5173}
+    web-url: ${APP_WEB_URL:https://smarttravel.site}
     link-ttl: ${PAYOS_LINK_TTL:15m}
     # Background jobs run on the server only: every local run shares the same database
     jobs-enabled: ${PAYOS_JOBS_ENABLED:false}

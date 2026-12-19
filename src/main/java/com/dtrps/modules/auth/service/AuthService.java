@@ -7,12 +7,17 @@ import com.dtrps.modules.auth.dto.ChangePasswordRequest;
 import com.dtrps.modules.auth.dto.LoginRequest;
 import com.dtrps.modules.auth.dto.RegisterRequest;
 import com.dtrps.modules.auth.dto.RotatedSession;
+import com.dtrps.modules.auth.dto.TokenPair;
+import com.dtrps.modules.notification.dto.Notice;
+import com.dtrps.modules.notification.service.NotificationService;
 import com.dtrps.modules.user.entity.RoleName;
 import com.dtrps.modules.user.entity.User;
 import com.dtrps.modules.user.repository.UserRepository;
 import com.dtrps.modules.user.service.UserService;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -37,6 +42,7 @@ public class AuthService {
   private final TokenService tokenService;
   private final LoginThrottle loginThrottle;
   private final AuditService auditService;
+  private final NotificationService notifications;
   private final PasswordEncoder passwordEncoder;
   private final String decoyPasswordHash;
 
@@ -47,11 +53,31 @@ public class AuthService {
       LoginThrottle loginThrottle,
       AuditService auditService,
       PasswordEncoder passwordEncoder) {
+    this(
+        userRepository,
+        userService,
+        tokenService,
+        loginThrottle,
+        auditService,
+        null,
+        passwordEncoder);
+  }
+
+  @Autowired
+  public AuthService(
+      UserRepository userRepository,
+      UserService userService,
+      TokenService tokenService,
+      LoginThrottle loginThrottle,
+      AuditService auditService,
+      NotificationService notifications,
+      PasswordEncoder passwordEncoder) {
     this.userRepository = userRepository;
     this.userService = userService;
     this.tokenService = tokenService;
     this.loginThrottle = loginThrottle;
     this.auditService = auditService;
+    this.notifications = notifications;
     this.passwordEncoder = passwordEncoder;
     this.decoyPasswordHash = passwordEncoder.encode(UUID.randomUUID().toString());
   }
@@ -90,7 +116,21 @@ public class AuthService {
       throw new ApiException(HttpStatus.FORBIDDEN, ACCOUNT_LOCKED);
     }
     requirePortal(user, request.portal());
-    return AuthResponse.of(user, tokenService.issue(user));
+    TokenPair tokens = tokenService.issue(user);
+    if (notifications != null && TokenService.isAdmin(user)) {
+      String sid = TokenService.extractSessionId(tokens.accessToken());
+      if (sid != null) {
+        notifications.refreshUser(
+            user.getUserId(),
+            new Notice(
+                "ADMIN_SESSION_REPLACED",
+                "Phiên đăng nhập đã kết thúc",
+                "Tài khoản quản trị vừa được đăng nhập trên thiết bị khác.",
+                "/admin/login",
+                Map.of("sid", sid)));
+      }
+    }
+    return AuthResponse.of(user, tokens);
   }
 
   /**

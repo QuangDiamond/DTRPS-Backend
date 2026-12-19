@@ -53,14 +53,20 @@ public class PartnerAdController {
   @PostMapping("/ad-subscription/checkout")
   @ResponseStatus(HttpStatus.CREATED)
   public AdDtos.CheckoutResponse checkout(
-      @AuthenticationPrincipal Jwt jwt, @Valid @RequestBody AdDtos.CheckoutRequest request) {
-    return adService.checkout(CurrentUser.id(jwt), request.packageId());
+      @AuthenticationPrincipal Jwt jwt,
+      @Valid @RequestBody AdDtos.CheckoutRequest request,
+      @org.springframework.web.bind.annotation.RequestHeader(value = "Origin", required = false)
+          String origin) {
+    return adService.checkout(CurrentUser.id(jwt), request.packageId(), origin);
   }
 
   @PostMapping("/ad-subscription/renew")
   @ResponseStatus(HttpStatus.CREATED)
-  public AdDtos.CheckoutResponse renew(@AuthenticationPrincipal Jwt jwt) {
-    return adService.renew(CurrentUser.id(jwt));
+  public AdDtos.CheckoutResponse renew(
+      @AuthenticationPrincipal Jwt jwt,
+      @org.springframework.web.bind.annotation.RequestHeader(value = "Origin", required = false)
+          String origin) {
+    return adService.renew(CurrentUser.id(jwt), origin);
   }
 
   @GetMapping("/payments")

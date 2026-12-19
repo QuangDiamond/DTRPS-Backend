@@ -1,6 +1,7 @@
 
 package com.dtrps.security;
 
+import com.dtrps.modules.auth.repository.RefreshTokenRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
@@ -68,6 +69,7 @@ public class SecurityConfig {
             JwtAuthenticationConverter jwtAuthenticationConverter,
             BearerTokenResolver bearerTokenResolver,
             AuthProperties authProperties,
+            RefreshTokenRepository refreshTokenRepository,
             ObjectMapper objectMapper)
             throws Exception {
 
@@ -149,6 +151,9 @@ public class SecurityConfig {
                         new AuthRateLimitFilter(
                                 authProperties.rateLimitPerMinute(),
                                 objectMapper),
+                        BearerTokenAuthenticationFilter.class)
+                .addFilterAfter(
+                        new AdminSessionFilter(refreshTokenRepository, objectMapper),
                         BearerTokenAuthenticationFilter.class)
                 .build();
     }
