@@ -31,6 +31,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class TokenService {
   public static final String ROLES_CLAIM = "roles";
+  public static final String SESSION_ID_CLAIM = "sid";
   public static final String USER_ACTIVE = "ACTIVE";
   static final String ROLE_ADMIN = "ADMIN";
 
@@ -57,11 +58,19 @@ public class TokenService {
   }
 
   public TokenPair issue(User user) {
+    return issue(user, UUID.randomUUID());
+  }
+
+  public TokenPair issue(User user, UUID familyId) {
     Instant now = clock.instant();
     refreshTokenRepository.deleteExpiredForUser(user.getUserId(), now);
-    Duration lifetime =
-        isAdmin(user) ? jwtProperties.adminSessionMax() : jwtProperties.refreshTtl();
-    return createPair(user, UUID.randomUUID(), now.plus(lifetime));
+    boolean admin = isAdmin(user);
+    if (admin) {
+      // Mỗi tài khoản Admin chỉ giữ 1 phiên hoạt động tại 1 thời điểm (người sau vào sẽ thu hồi phiên trước)
+      refreshTokenRepository.revokeAllForUser(user.getUserId(), now);
+    }
+    Duration lifetime = admin ? jwtProperties.adminSessionMax() : jwtProperties.refreshTtl();
+    return createPair(user, familyId, now.plus(lifetime));
   }
 
   /** Replaces a refresh token. Replaying a used token ends the whole login session. */
@@ -104,8 +113,28 @@ public class TokenService {
     refreshTokenRepository.revokeAllForUser(userId, clock.instant());
   }
 
-  private static boolean isAdmin(User user) {
+  public static boolean isAdmin(User user) {
     return user.getRoles().stream().anyMatch(role -> ROLE_ADMIN.equals(role.getRoleName()));
+  }
+
+  /** Đọc nhanh claim `sid` từ JWT access token vừa cấp (không cần gọi lại JwtDecoder). */
+  public static String extractSessionId(String accessToken) {
+    if (accessToken == null) return null;
+    String[] parts = accessToken.split("\\.");
+    if (parts.length < 2) return null;
+    try {
+      String payload = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
+      int idx = payload.indexOf("\"" + SESSION_ID_CLAIM + "\"");
+      if (idx < 0) return null;
+      int colon = payload.indexOf(':', idx);
+      int firstQuote = payload.indexOf('"', colon + 1);
+      int secondQuote = payload.indexOf('"', firstQuote + 1);
+      return firstQuote > 0 && secondQuote > firstQuote
+          ? payload.substring(firstQuote + 1, secondQuote)
+          : null;
+    } catch (IllegalArgumentException ex) {
+      return null;
+    }
   }
 
   private static Instant earliest(Instant a, Instant b) {
@@ -122,10 +151,12 @@ public class TokenService {
     entity.setExpiresAt(expiresAt);
     refreshTokenRepository.save(entity);
     return new TokenPair(
-        createAccessToken(user, now), rawRefreshToken, jwtProperties.accessTtl().toSeconds());
+        createAccessToken(user, familyId, now),
+        rawRefreshToken,
+        jwtProperties.accessTtl().toSeconds());
   }
 
-  private String createAccessToken(User user, Instant now) {
+  private String createAccessToken(User user, UUID familyId, Instant now) {
     List<String> roles = user.getRoles().stream().map(Role::getRoleName).sorted().toList();
     JwtClaimsSet claims =
         JwtClaimsSet.builder()
@@ -135,6 +166,7 @@ public class TokenService {
             .issuedAt(now)
             .expiresAt(now.plus(jwtProperties.accessTtl()))
             .claim(ROLES_CLAIM, roles)
+            .claim(SESSION_ID_CLAIM, familyId.toString())
             .build();
     JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();
     return jwtEncoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();

@@ -216,15 +216,24 @@ public class PartnerAdService {
   // ===== Mua gói =====
 
   public AdDtos.CheckoutResponse checkout(Long userId, Long packageId) {
-    return startPayment(() -> prepareInitial(userId, packageId));
+    return checkout(userId, packageId, null);
+  }
+
+  public AdDtos.CheckoutResponse checkout(Long userId, Long packageId, String origin) {
+    return startPayment(() -> prepareInitial(userId, packageId), origin);
   }
 
   public AdDtos.CheckoutResponse renew(Long userId) {
-    return startPayment(() -> prepareRenewal(userId));
+    return renew(userId, null);
+  }
+
+  public AdDtos.CheckoutResponse renew(Long userId, String origin) {
+    return startPayment(() -> prepareRenewal(userId), origin);
   }
 
   /** Ghi đơn trong một transaction, gọi PayOS bên ngoài để không giữ kết nối DB khi chờ mạng. */
-  private AdDtos.CheckoutResponse startPayment(java.util.function.Supplier<Payment> prepare) {
+  private AdDtos.CheckoutResponse startPayment(
+      java.util.function.Supplier<Payment> prepare, String origin) {
     Payment payment;
     try {
       payment = transaction.execute(status -> prepare.get());
@@ -237,7 +246,7 @@ public class PartnerAdService {
           payment.getTransactionReference(), payment.getCheckoutUrl());
     }
     long orderCode = Long.parseLong(payment.getTransactionReference());
-    String resultUrl = trimSlash(properties.webUrl()) + RESULT_PATH;
+    String resultUrl = resolveWebBaseUrl(origin) + RESULT_PATH;
     PayOsGateway.PaymentLink link;
     try {
       link =
@@ -259,6 +268,20 @@ public class PartnerAdService {
           saved.setCheckoutUrl(link.checkoutUrl());
         });
     return new AdDtos.CheckoutResponse(payment.getTransactionReference(), link.checkoutUrl());
+  }
+
+  private String resolveWebBaseUrl(String origin) {
+    if (origin != null && !origin.isBlank()) {
+      String clean = trimSlash(origin.trim());
+      if (clean.equals("https://smarttravel.site")
+          || clean.equals("https://www.smarttravel.site")
+          || clean.equals("https://smarttravel-alpha.vercel.app")
+          || clean.equals("http://localhost:5173")
+          || clean.equals("http://127.0.0.1:5173")) {
+        return clean;
+      }
+    }
+    return trimSlash(properties.webUrl());
   }
 
   private void markLinkFailed(Long paymentId) {
