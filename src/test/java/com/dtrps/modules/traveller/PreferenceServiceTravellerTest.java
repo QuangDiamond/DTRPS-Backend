@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.dtrps.exception.ApiException;
+import com.dtrps.modules.itinerary.service.PreferenceQuestionService;
 import com.dtrps.modules.poi.entity.PlaceCategory;
 import com.dtrps.modules.poi.entity.SpecialNeed;
 import com.dtrps.modules.poi.repository.PlaceCategoryRepository;
@@ -48,6 +49,9 @@ class PreferenceServiceTravellerTest {
     @Mock
     private SpecialNeedRepository specialNeedRepository;
 
+    @Mock
+    private PreferenceQuestionService preferenceQuestionService;
+
     private PreferenceService service;
 
     @BeforeEach
@@ -56,7 +60,8 @@ class PreferenceServiceTravellerTest {
                 preferenceRepository,
                 userRepository,
                 categoryRepository,
-                specialNeedRepository
+                specialNeedRepository,
+                preferenceQuestionService
         );
     }
 
@@ -292,6 +297,8 @@ class PreferenceServiceTravellerTest {
         when(specialNeedRepository.findByCodeIn(
                 Set.of()
         )).thenReturn(List.of());
+
+        when(preferenceQuestionService.validCodes()).thenReturn(Set.of());
 
         UpdatePreferencesRequest request =
                 new UpdatePreferencesRequest(

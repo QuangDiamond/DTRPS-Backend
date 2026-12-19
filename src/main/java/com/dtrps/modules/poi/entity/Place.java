@@ -107,15 +107,6 @@ public class Place {
   @Column(name = "attributes", columnDefinition = "jsonb")
   private String attributes;
 
-  /** Traveller interests this place suits, matched against user preferences */
-  @ManyToMany(fetch = FetchType.LAZY)
-  @JoinTable(
-      name = "place_interests",
-      indexes = @Index(name = "idx_place_interests_interest", columnList = "interest_id"),
-      joinColumns = @JoinColumn(name = "place_id"),
-      inverseJoinColumns = @JoinColumn(name = "interest_id"))
-  private Set<Interest> interests = new HashSet<>();
-
   @ColumnDefault("'ACTIVE'")
   @Column(name = "status", nullable = false, length = 30)
   private String status = "ACTIVE";
