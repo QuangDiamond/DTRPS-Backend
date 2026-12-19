@@ -3,13 +3,14 @@ package com.dtrps.modules.itinerary.service;
 import com.dtrps.exception.ApiException;
 import com.dtrps.modules.itinerary.entity.PlanPlace;
 import com.dtrps.modules.itinerary.entity.TravelPlan;
+import com.dtrps.modules.itinerary.service.TravelDistanceMatrixService.Leg;
+import com.dtrps.modules.itinerary.service.TravelDistanceMatrixService.Matrix;
 import com.dtrps.modules.poi.entity.Place;
 import com.dtrps.modules.poi.entity.PlaceCategory;
 import com.dtrps.modules.poi.entity.PlaceOpeningHour;
 import com.dtrps.modules.poi.entity.PlacePrice;
 import com.dtrps.modules.poi.repository.PlaceOpeningHourRepository;
 import com.dtrps.modules.poi.repository.PlacePriceRepository;
-
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -26,6 +27,12 @@ public class ItinerarySchedulingService {
     private static final int DAY_END = 20 * 60;
     private static final int REST_MINUTES = 15;
 
+    private static final int[][] MEALS = {
+            {480, 570},
+            {660, 810},
+            {1050, 1140}
+    };
+
     private final PlaceOpeningHourRepository openingHours;
     private final PlacePriceRepository prices;
     private final TravelDistanceMatrixService distanceMatrix;
@@ -40,51 +47,43 @@ public class ItinerarySchedulingService {
         this.distanceMatrix = distanceMatrix;
     }
 
+    // =====================================================
+    // THÔNG TIN MỘT HOẠT ĐỘNG TRONG LỊCH TRÌNH
+    // =====================================================
+
     public record Visit(
             Place place,
             LocalTime start,
             LocalTime end,
-            int travelMinutes,
+            Integer travelMinutes,
             BigDecimal estimatedCost,
             String note,
             Long travelDistanceMeters
     ) {
 
-        Visit(
-                Place place,
-                LocalTime start,
-                LocalTime end,
-                int travelMinutes,
-                BigDecimal estimatedCost,
-                String note
-        ) {
-            this(
-                    place,
-                    start,
-                    end,
-                    travelMinutes,
-                    estimatedCost,
-                    note,
-                    null
-            );
+        public boolean hasTimeSlot() {
+            return start != null && end != null;
         }
 
         Visit(
-                Place place,
+                Place p,
                 LocalTime start,
                 LocalTime end,
-                int travelMinutes,
-                BigDecimal estimatedCost
+                int minutes,
+                BigDecimal cost,
+                String note
         ) {
-            this(
-                    place,
-                    start,
-                    end,
-                    travelMinutes,
-                    estimatedCost,
-                    null,
-                    null
-            );
+            this(p, start, end, minutes, cost, note, null);
+        }
+
+        Visit(
+                Place p,
+                LocalTime start,
+                LocalTime end,
+                int minutes,
+                BigDecimal cost
+        ) {
+            this(p, start, end, minutes, cost, null, null);
         }
     }
 
@@ -93,25 +92,35 @@ public class ItinerarySchedulingService {
             List<String> warnings
     ) {}
 
-    private record OpeningWindow(int from, int to) {}
+    private record Window(
+            int from,
+            int to
+    ) {}
 
-    private record DayRoute(
+    private record Day(
+            List<Place> places,
             List<Visit> visits,
             double score
     ) {}
 
-    private record Insertion(
-            int dayIndex,
-            List<Place> places,
-            DayRoute route,
-            double score
+    private record Attempt(
+            List<Day> days,
+            List<Place> pending
     ) {}
 
-    private record Attempt(
-            List<List<Place>> assigned,
-            List<DayRoute> routes,
-            List<Place> remaining
+    // Dữ liệu riêng của từng lần tạo lịch trình
+
+    private record Context(
+            TravelPlan plan,
+            Place origin,
+            Matrix matrix,
+            Map<Long, Window[]> windows,
+            Map<Long, BigDecimal> costs
     ) {}
+
+    // =====================================================
+    // HÀM CHÍNH XẾP LỊCH TRÌNH
+    // =====================================================
 
     public Schedule arrange(
             TravelPlan plan,
@@ -127,289 +136,289 @@ public class ItinerarySchedulingService {
             Double originLongitude
     ) {
 
-        long requestedDays = ChronoUnit.DAYS.between(
+        // BƯỚC 1. Kiểm tra dữ liệu đầu vào
+
+        long count = ChronoUnit.DAYS.between(
                 plan.getStartDate(),
                 plan.getEndDate()
         ) + 1;
 
-        // Chỉ chặn dữ liệu đầu vào không hợp lệ.
-        // Không chặn vì địa điểm xa hoặc lịch trình quá dày.
+        if (count < 1 || count > 60) {
 
-        if (requestedDays < 1 || requestedDays > 60) {
             throw new ApiException(
                     HttpStatus.BAD_REQUEST,
                     "Chuyến đi cần từ 1 đến 60 ngày."
             );
         }
 
-        if (selected == null || selected.isEmpty()) {
+        List<Place> places = selected == null
+                ? List.of()
+                : selected.stream()
+                .filter(Objects::nonNull)
+                .map(PlanPlace::getPlace)
+                .filter(Objects::nonNull)
+                .toList();
+
+        if (places.isEmpty()) {
+
             throw new ApiException(
                     HttpStatus.BAD_REQUEST,
                     "Hãy chọn ít nhất một địa điểm."
             );
         }
 
-        int dayCount = (int) requestedDays;
-
-        List<Place> places = selected.stream()
-                .map(PlanPlace::getPlace)
-                .filter(Objects::nonNull)
-                .toList();
+        int days = (int) count;
 
         List<String> warnings = new ArrayList<>();
+
+        // BƯỚC 2. Xác định vị trí xuất phát
+
         Place origin = createOrigin(
                 originLatitude,
                 originLongitude
         );
 
-        if (origin == null) {
+        List<Place> points = new ArrayList<>(places);
+
+        if (origin != null) {
+
+            points.add(0, origin);
+
+        } else {
+
             warnings.add(
                     "Chưa xác định được vị trí xuất phát. "
-                            + "Lịch trình được sắp xếp "
-                            + "dựa trên các địa điểm đã chọn."
+                            + "Lịch trình được sắp xếp dựa trên các địa điểm đã chọn."
             );
         }
 
-        Map<Long, List<PlaceOpeningHour>> hoursCache =
-                new HashMap<>();
+        // BƯỚC 3. Lấy giờ mở cửa và chi phí địa điểm
 
-        Map<Long, BigDecimal> costCache =
-                new HashMap<>();
+        Map<Long, Window[]> windows = new HashMap<>();
 
-        Map<Long, Integer> availableDays =
-                new HashMap<>();
+        Map<Long, BigDecimal> costs = new HashMap<>();
 
-        // Cache dữ liệu trước khi chạy thuật toán.
+        Map<Long, Integer> availability = new HashMap<>();
 
-        for (Place place : places) {
+        for (Place p : places) {
 
-            hoursCache.put(
-                    place.getPlaceId(),
-                    openingHours.findByPlacePlaceIdOrderByDayOfWeekAsc(
-                            place.getPlaceId()
-                    )
-            );
+            Long id = p.getPlaceId();
 
-            costCache.put(
-                    place.getPlaceId(),
-                    referenceCost(place.getPlaceId(), plan)
-            );
+            var hours =
+                    openingHours.findByPlacePlaceIdOrderByDayOfWeekAsc(id);
 
-            int count = 0;
+            Window[] slots = new Window[days];
 
-            for (int d = 0; d < dayCount; d++) {
+            int available = 0;
 
-                LocalDate date = plan.getStartDate().plusDays(d);
+            for (int d = 0; d < days; d++) {
 
-                OpeningWindow window = openingWindow(
-                        place,
-                        date,
-                        hoursCache
+                Window w = openingWindow(
+                        hours,
+                        plan.getStartDate().plusDays(d)
                 );
 
-                if (window != null
-                        && window.to() - window.from()
-                        >= visitDurationMinutes(place)) {
+                if (w != null
+                        && w.to() - w.from() >= duration(p)) {
 
-                    count++;
+                    slots[d] = w;
+                    available++;
                 }
             }
 
-            availableDays.put(place.getPlaceId(), count);
-        }
+            windows.put(id, slots);
 
-        // BƯỚC 1: Xây dựng Distance Matrix.
+            costs.put(
+                    id,
+                    referenceCost(id, plan)
+            );
 
-        List<Place> matrixPlaces =
-                new ArrayList<>(places);
-
-        if (origin != null) {
-            matrixPlaces.add(0, origin);
-        }
-
-        TravelDistanceMatrixService.Matrix matrix =
-                distanceMatrix.build(
-                        plan,
-                        matrixPlaces
-                );
-
-        // BƯỚC 2: Thử nhiều thứ tự phân bổ.
-
-        List<Place> geographicOrder =
-                geographicOrder(places, matrix, availableDays);
-
-        List<Place> openingOrder =
-                new ArrayList<>(places);
-
-        openingOrder.sort(
-                Comparator.<Place>comparingInt(p -> {
-
-                    int availability =
-                            availableDays.getOrDefault(
-                                    p.getPlaceId(), 0
-                            );
-
-                    return availability == 0
+            availability.put(
+                    id,
+                    available == 0
                             ? Integer.MAX_VALUE
-                            : availability;
+                            : available
+            );
+        }
 
-                }).thenComparingInt(p ->
+        // BƯỚC 4. Xây dựng ma trận khoảng cách
 
-                        origin == null
+        Matrix matrix = distanceMatrix.build(
+                plan,
+                points
+        );
+
+        Context ctx = new Context(
+                plan,
+                origin,
+                matrix,
+                windows,
+                costs
+        );
+
+        // BƯỚC 5. Thử hai phương án phân bổ
+
+        List<Place> byOpening = new ArrayList<>(places);
+
+        byOpening.sort(
+                Comparator.<Place>comparingInt(
+                        p -> availability.get(p.getPlaceId())
+                ).thenComparingInt(
+                        p -> origin == null
                                 ? 0
-                                : matrix.leg(origin, p).minutes()
+                                : matrix.leg(
+                                origin,
+                                p
+                        ).planningMinutes()
                 )
         );
 
-        Attempt best = buildAttempt(
-                plan,
-                geographicOrder,
-                dayCount,
-                matrix,
-                hoursCache,
-                costCache,
-                origin
+        Attempt best = build(
+                ctx,
+                geographicOrder(
+                        places,
+                        matrix,
+                        availability
+                ),
+                days
         );
 
-        Attempt alternative = buildAttempt(
-                plan,
-                openingOrder,
-                dayCount,
-                matrix,
-                hoursCache,
-                costCache,
-                origin
+        Attempt other = build(
+                ctx,
+                byOpening,
+                days
         );
 
-        if (betterAttempt(
-                alternative,
-                best,
-                matrix,
-                origin
-        )) {
-            best = alternative;
+        // Ưu tiên phương án có nhiều địa điểm được xếp giờ hơn
+
+        if (other.pending().size() < best.pending().size()
+
+                || (other.pending().size() == best.pending().size()
+
+                && tripScore(ctx, other.days())
+                < tripScore(ctx, best.days()))) {
+
+            best = other;
         }
 
-        // BƯỚC 3: Cải thiện phân bổ giữa các ngày.
+        // BƯỚC 6. Cân bằng lại địa điểm giữa các ngày
 
         improveAssignment(
-                plan,
-                best,
-                matrix,
-                hoursCache,
-                costCache,
-                origin
+                ctx,
+                best.days()
         );
 
-// Tối ưu thứ tự các ngày dựa trên GPS
-// và điểm kết thúc của ngày trước.
+        // BƯỚC 7. Ưu tiên thứ tự các ngày theo vị trí xuất phát
+
         prioritizeDayOrder(
-                plan,
-                best,
-                matrix,
-                hoursCache,
-                costCache,
-                origin
+                ctx,
+                best.days()
         );
+
+        // BƯỚC 8. Thử xếp lại các địa điểm còn chờ
+
+        insertRemaining(ctx, best);
 
         List<List<Visit>> result = new ArrayList<>();
 
-        for (DayRoute route : best.routes()) {
-            result.add(new ArrayList<>(route.visits()));
+        for (Day day : best.days()) {
+
+            result.add(
+                    new ArrayList<>(day.visits())
+            );
         }
 
-        // BƯỚC 4: Các địa điểm chưa có khung giờ phù hợp
-        // vẫn được đưa vào lịch trình và gắn cảnh báo.
+        // BƯỚC 9. Xử lý các địa điểm chưa có khung giờ
 
-        for (Place place : best.remaining()) {
+        for (Place p : best.pending()) {
 
-            int targetDay = nearestDay(
-                    place,
+            boolean canOpen =
+                    availability.get(p.getPlaceId())
+                            != Integer.MAX_VALUE;
+
+            int day = nearestDay(
+                    ctx,
+                    p,
                     result,
-                    matrix
+                    canOpen
             );
 
-            List<Visit> day = result.get(targetDay);
-
-            int travel = 0;
-            Long travelDistanceMeters = 0L;
-
-            if (!day.isEmpty()) {
-
-                Place previous = day.get(day.size() - 1).place();
-
-                TravelDistanceMatrixService.Leg leg =
-                        matrix.leg(previous, place);
-
-                travel = leg.minutes();
-
-                travelDistanceMeters = leg.distanceMeters();
-            }
+            String reason = !"ACTIVE".equals(p.getStatus())
+                    ? "Địa điểm chưa hoạt động."
+                    : canOpen
+                    ? "Chưa tìm được khoảng trống phù hợp với giờ mở cửa và thời gian di chuyển."
+                    : "Không có ngày mở cửa đủ lâu để tham quan trong chuyến đi.";
 
             String note =
-                    "[Cảnh báo lịch trình] Chưa tìm được khung giờ "
-                            + "phù hợp với giờ mở cửa hoặc thời gian di chuyển. "
-                            + "Địa điểm vẫn được giữ lại. "
-                            + "Vui lòng điều chỉnh thời gian.";
+                    "[Cảnh báo lịch trình] "
+                            + reason
+                            + " Điểm này chưa có khung giờ. "
+                            + "Hãy đổi giờ, đổi điểm hoặc thêm ngày.";
 
-            day.add(
+            result.get(day).add(
                     new Visit(
-                            place,
+                            p,
                             null,
                             null,
-                            travel,
-                            costCache.get(place.getPlaceId()),
+                            null,
+                            costs.get(p.getPlaceId()),
                             note,
-                            travelDistanceMeters
+                            null
                     )
             );
         }
 
-        // BƯỚC 5: Tổng hợp cảnh báo.
+        // BƯỚC 10. Tổng hợp cảnh báo
 
-        for (int d = 0; d < result.size(); d++) {
+        for (int d = 0; d < days; d++) {
 
-            List<Visit> day = result.get(d);
+            String label = "Ngày " + (d + 1);
 
-            for (String warning : dayWarnings(day, plan)) {
+            for (String warning :
+                    dayWarnings(result.get(d), plan)) {
 
                 warnings.add(
-                        "Ngày " + (d + 1) + ": " + warning
+                        label + ": " + warning
                 );
             }
 
-            for (Visit visit : day) {
+            for (Visit v : result.get(d)) {
 
-                if (visit.note() != null) {
+                if (v.note() != null) {
 
                     warnings.add(
-                            "Ngày " + (d + 1)
-                                    + " - " + visit.place().getName()
-                                    + ": " + visit.note()
+                            label
+                                    + " - "
+                                    + v.place().getName()
+                                    + ": "
+                                    + v.note()
                     );
                 }
             }
         }
 
-        BigDecimal totalCost = result.stream()
+        // BƯỚC 11. Kiểm tra tổng ngân sách
+
+        BigDecimal total = result.stream()
                 .flatMap(Collection::stream)
                 .map(Visit::estimatedCost)
                 .filter(Objects::nonNull)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+                .reduce(
+                        BigDecimal.ZERO,
+                        BigDecimal::add
+                );
 
         if (plan.getBudget() != null
-                && totalCost.compareTo(plan.getBudget()) > 0) {
-
-            BigDecimal excess = totalCost.subtract(
-                    plan.getBudget()
-            );
+                && total.compareTo(plan.getBudget()) > 0) {
 
             warnings.add(
                     "Lịch trình vượt ngân sách dự kiến "
-                            + excess.toPlainString()
-                            + " " + plan.getCurrency()
-                            + ". Bạn vẫn có thể sử dụng "
-                            + "hoặc điều chỉnh lịch trình."
+                            + total.subtract(
+                            plan.getBudget()
+                    ).toPlainString()
+                            + " "
+                            + plan.getCurrency()
+                            + ". Bạn vẫn có thể sử dụng hoặc điều chỉnh lịch trình."
             );
         }
 
@@ -420,595 +429,476 @@ public class ItinerarySchedulingService {
     }
 
     // =====================================================
-    // PHÂN CỤM ĐỊA ĐIỂM
+    // TẠO VỊ TRÍ XUẤT PHÁT
     // =====================================================
 
-    private List<Place> geographicOrder(
-            List<Place> places,
-            TravelDistanceMatrixService.Matrix matrix,
-            Map<Long, Integer> availableDays
-    ) {
-
-        List<Place> remaining = new ArrayList<>(places);
-        List<Place> ordered = new ArrayList<>();
-
-        while (!remaining.isEmpty()) {
-
-            Place best = null;
-            int bestAvailability = Integer.MAX_VALUE;
-            int bestDistance = -1;
-
-            for (Place candidate : remaining) {
-
-                int availability = availableDays.getOrDefault(
-                        candidate.getPlaceId(), 0
-                );
-
-                // Địa điểm không có giờ phù hợp
-                // được xử lý ở bước fallback.
-
-                if (availability == 0) {
-                    availability = Integer.MAX_VALUE;
-                }
-
-                int separation = 0;
-
-                if (!ordered.isEmpty()) {
-
-                    separation = ordered.stream()
-                            .mapToInt(p ->
-                                    matrix.separation(p, candidate)
-                            )
-                            .min()
-                            .orElse(0);
-                }
-
-                if (best == null
-                        || availability < bestAvailability
-                        || (availability == bestAvailability
-                        && separation > bestDistance)) {
-
-                    best = candidate;
-                    bestAvailability = availability;
-                    bestDistance = separation;
-                }
-            }
-
-            ordered.add(best);
-            remaining.remove(best);
-        }
-
-        return ordered;
-    }
-
-    // =====================================================
-    // PHÂN BỔ ĐỊA ĐIỂM VÀO TỪNG NGÀY
-    // =====================================================
-
-
-    private double tripScore(
-            List<DayRoute> routes,
-            TravelDistanceMatrixService.Matrix matrix,
-            Place origin
-    ) {
-
-        double score = 0;
-
-        Place previous = origin;
-
-        boolean firstDay = true;
-
-        for (DayRoute route : routes) {
-
-            score += route.score();
-
-            if (route.visits().isEmpty()) {
-                continue;
-            }
-
-            Place first = route.visits()
-                    .get(0)
-                    .place();
-
-            if (previous != null) {
-
-                TravelDistanceMatrixService.Leg leg =
-                        matrix.leg(previous, first);
-
-                double travelScore = leg.minutes();
-
-                if (leg.meters() >= 0) {
-                    travelScore += leg.meters() / 1000.0;
-                }
-
-                // Ưu tiên mạnh chặng từ GPS
-                // đến địa điểm đầu tiên của chuyến đi.
-                double weight =
-                        firstDay && origin != null
-                                ? 3.0
-                                : 1.0;
-
-                score += travelScore * weight;
-            }
-
-            previous = route.visits()
-                    .get(route.visits().size() - 1)
-                    .place();
-
-            firstDay = false;
-        }
-
-        return score;
-    }
     private Place createOrigin(
-            Double latitude,
-            Double longitude
+            Double lat,
+            Double lng
     ) {
 
-        if (latitude == null
-                || longitude == null
-                || !Double.isFinite(latitude)
-                || !Double.isFinite(longitude)
-                || Math.abs(latitude) > 90
-                || Math.abs(longitude) > 180) {
+        if (lat == null
+                || lng == null
+                || !Double.isFinite(lat)
+                || !Double.isFinite(lng)
+                || Math.abs(lat) > 90
+                || Math.abs(lng) > 180) {
 
             return null;
         }
 
-        Place origin = new Place();
+        Place p = new Place();
 
-        origin.setPlaceId(Long.MIN_VALUE);
-        origin.setName("Điểm xuất phát");
-        origin.setLatitude(latitude);
-        origin.setLongitude(longitude);
+        p.setPlaceId(Long.MIN_VALUE);
+        p.setName("Điểm xuất phát");
+        p.setLatitude(lat);
+        p.setLongitude(lng);
 
-        return origin;
+        return p;
     }
-    private Attempt buildAttempt(
-            TravelPlan plan,
-            List<Place> ordered,
-            int dayCount,
-            TravelDistanceMatrixService.Matrix matrix,
-            Map<Long, List<PlaceOpeningHour>> hoursCache,
-            Map<Long, BigDecimal> costCache,
-            Place origin
+
+    // =====================================================
+    // XÁC ĐỊNH THỨ TỰ PHÂN BỔ THEO ĐỊA LÝ
+    // =====================================================
+
+    private List<Place> geographicOrder(
+            List<Place> places,
+            Matrix matrix,
+            Map<Long, Integer> availability
     ) {
 
-        List<List<Place>> assigned = new ArrayList<>();
-        List<DayRoute> routes = new ArrayList<>();
-        List<Place> remaining = new ArrayList<>();
+        List<Place> left = new ArrayList<>(places);
 
-        for (int d = 0; d < dayCount; d++) {
+        List<Place> order = new ArrayList<>();
 
-            assigned.add(new ArrayList<>());
+        while (!left.isEmpty()) {
+
+            Place best = null;
+
+            int fewest = Integer.MAX_VALUE;
+
+            int farthest = -1;
+
+            for (Place p : left) {
+
+                int available =
+                        availability.get(p.getPlaceId());
+
+                int distance = order.stream()
+                        .mapToInt(
+                                q -> matrix.separation(q, p)
+                        )
+                        .min()
+                        .orElse(0);
+
+                if (available < fewest
+                        || (available == fewest
+                        && distance > farthest)) {
+
+                    best = p;
+                    fewest = available;
+                    farthest = distance;
+                }
+            }
+
+            order.add(best);
+
+            left.remove(best);
+        }
+
+        return order;
+    }
+
+    // =====================================================
+    // TÍNH ĐIỂM CHO TOÀN BỘ CHUYẾN ĐI
+    // ĐIỂM CÀNG THẤP THÌ PHƯƠNG ÁN CÀNG TỐT
+    // =====================================================
+
+    private double tripScore(
+            Context ctx,
+            List<Day> days
+    ) {
+
+        double score = 0;
+
+        Place previous = ctx.origin();
+
+        for (Day day : days) {
+
+            score += day.score();
+
+            if (day.places().isEmpty()) {
+                continue;
+            }
+
+            if (previous != null) {
+
+                Leg leg = ctx.matrix().leg(
+                        previous,
+                        day.places().getFirst()
+                );
+
+                double weight =
+                        previous == ctx.origin()
+                                ? 3.0
+                                : 1.0;
+
+                score += (
+                        leg.planningMinutes()
+                                + Math.max(
+                                0,
+                                leg.meters()
+                        ) / 1000.0
+                ) * weight;
+            }
+
+            previous = day.places().getLast();
+        }
+
+        return score;
+    }
+
+    // =====================================================
+    // KHỞI TẠO PHƯƠNG ÁN LỊCH TRÌNH
+    // =====================================================
+
+    private Attempt build(
+            Context ctx,
+            List<Place> order,
+            int days
+    ) {
+
+        List<Day> routes = new ArrayList<>();
+
+        for (int i = 0; i < days; i++) {
 
             routes.add(
-                    new DayRoute(new ArrayList<>(), 0)
+                    new Day(
+                            List.of(),
+                            List.of(),
+                            0
+                    )
             );
         }
 
-        for (Place place : ordered) {
+        Attempt attempt = new Attempt(
+                routes,
+                new ArrayList<>(order)
+        );
 
-            Insertion best = null;
+        insertRemaining(ctx, attempt);
 
-            for (int d = 0; d < dayCount; d++) {
+        return attempt;
+    }
 
-                List<Place> current = assigned.get(d);
+    // =====================================================
+    // THỬ CHÈN ĐỊA ĐIỂM VÀO TỪNG NGÀY
+    // =====================================================
 
-                // Thử chèn địa điểm vào mọi vị trí
-                // trong từng ngày.
+    private void insertRemaining(
+            Context ctx,
+            Attempt attempt
+    ) {
 
-                for (int position = 0;
-                     position <= current.size();
-                     position++) {
+        List<Day> days = attempt.days();
+
+        Iterator<Place> pending =
+                attempt.pending().iterator();
+
+        while (pending.hasNext()) {
+
+            Place place = pending.next();
+
+            int bestIndex = -1;
+
+            Day best = null;
+
+            double bestScore =
+                    Double.POSITIVE_INFINITY;
+
+            for (int d = 0; d < days.size(); d++) {
+
+                // Bỏ qua ngày địa điểm không mở cửa đủ lâu
+
+                if (ctx.windows()
+                        .get(place.getPlaceId())[d] == null) {
+
+                    continue;
+                }
+
+                Day old = days.get(d);
+
+                // Thử chèn vào mọi vị trí trong ngày
+
+                for (int i = 0;
+                     i <= old.places().size();
+                     i++) {
 
                     List<Place> candidate =
-                            new ArrayList<>(current);
+                            new ArrayList<>(old.places());
 
-                    candidate.add(position, place);
+                    candidate.add(i, place);
 
-                    DayRoute route = scheduleDay(
+                    Day route = scheduleDay(
+                            ctx,
                             candidate,
-                            plan.getStartDate().plusDays(d),
-                            plan,
-                            matrix,
-                            hoursCache,
-                            costCache
+                            d
                     );
 
                     if (route == null) {
                         continue;
                     }
 
-                    List<DayRoute> candidateRoutes =
-                            new ArrayList<>(routes);
+                    days.set(d, route);
 
-                    candidateRoutes.set(d, route);
+                    double score = tripScore(
+                            ctx,
+                            days
+                    );
 
-                    double increase =
-                            tripScore(candidateRoutes, matrix, origin)
-                                    - tripScore(routes, matrix, origin);
+                    days.set(d, old);
 
-                    if (best == null
-                            || increase < best.score()) {
+                    if (score < bestScore) {
 
-                        best = new Insertion(
-                                d,
-                                candidate,
-                                route,
-                                increase
-                        );
+                        bestIndex = d;
+                        bestScore = score;
+                        best = route;
                     }
                 }
             }
 
-            if (best != null) {
+            // Chỉ thêm khi tìm được vị trí phù hợp
 
-                assigned.set(
-                        best.dayIndex(),
-                        best.places()
-                );
+            if (bestIndex >= 0) {
 
-                routes.set(
-                        best.dayIndex(),
-                        best.route()
-                );
+                days.set(bestIndex, best);
 
-            } else {
-
-                // Không loại bỏ địa điểm.
-
-                remaining.add(place);
+                pending.remove();
             }
         }
-
-        return new Attempt(assigned, routes, remaining);
-    }
-
-    private boolean betterAttempt(
-            Attempt candidate,
-            Attempt current,
-            TravelDistanceMatrixService.Matrix matrix,
-            Place origin
-    ) {
-
-        // Luôn ưu tiên phương án bố trí được
-        // nhiều địa điểm có giờ hợp lệ hơn.
-
-        if (candidate.remaining().size()
-                != current.remaining().size()) {
-
-            return candidate.remaining().size()
-                    < current.remaining().size();
-        }
-
-        double candidateScore = tripScore(
-                candidate.routes(),
-                matrix,
-                origin
-        );
-
-        double currentScore = tripScore(
-                current.routes(),
-                matrix,
-                origin
-        );
-
-        return candidateScore < currentScore;
     }
 
     // =====================================================
-    // TỐI ƯU PHÂN BỔ GIỮA CÁC NGÀY
+    // CÂN BẰNG LẠI GIỮA CÁC NGÀY
     // =====================================================
 
     private void improveAssignment(
-            TravelPlan plan,
-            Attempt attempt,
-            TravelDistanceMatrixService.Matrix matrix,
-            Map<Long, List<PlaceOpeningHour>> hoursCache,
-            Map<Long, BigDecimal> costCache,
-            Place origin
+            Context ctx,
+            List<Day> days
     ) {
 
-        List<List<Place>> assigned = attempt.assigned();
-        List<DayRoute> routes = attempt.routes();
-
-        // Giới hạn số vòng để tránh chạy quá lâu.
+        // Giới hạn số vòng để tránh chạy quá lâu
 
         for (int round = 0; round < 3; round++) {
 
-            boolean improved = false;
-
-            for (int from = 0;
-                 from < assigned.size();
-                 from++) {
-
-                List<Place> source = assigned.get(from);
-
-                if (source.isEmpty()) {
-                    continue;
-                }
-
-                for (int i = 0; i < source.size(); i++) {
-
-                    Place moving = source.get(i);
-
-                    List<Place> newSource =
-                            new ArrayList<>(source);
-
-                    newSource.remove(i);
-
-                    DayRoute sourceRoute = scheduleDay(
-                            newSource,
-                            plan.getStartDate().plusDays(from),
-                            plan,
-                            matrix,
-                            hoursCache,
-                            costCache
-                    );
-
-                    if (sourceRoute == null) {
-                        continue;
-                    }
-
-                    for (int to = 0;
-                         to < assigned.size();
-                         to++) {
-
-                        if (from == to) {
-                            continue;
-                        }
-
-                        List<Place> target = assigned.get(to);
-
-                        for (int pos = 0;
-                             pos <= target.size();
-                             pos++) {
-
-                            List<Place> newTarget =
-                                    new ArrayList<>(target);
-
-                            newTarget.add(pos, moving);
-
-                            DayRoute targetRoute = scheduleDay(
-                                    newTarget,
-                                    plan.getStartDate().plusDays(to),
-                                    plan,
-                                    matrix,
-                                    hoursCache,
-                                    costCache
-                            );
-
-                            if (targetRoute == null) {
-                                continue;
-                            }
-
-                            double oldScore = tripScore(
-                                    routes,
-                                    matrix,
-                                    origin
-                            );
-
-                            List<DayRoute> candidateRoutes =
-                                    new ArrayList<>(routes);
-
-                            candidateRoutes.set(from, sourceRoute);
-                            candidateRoutes.set(to, targetRoute);
-
-                            double newScore = tripScore(
-                                    candidateRoutes,
-                                    matrix,
-                                    origin
-                            );
-
-                            if (newScore + 0.01 < oldScore) {
-
-                                assigned.set(from, newSource);
-                                assigned.set(to, newTarget);
-
-                                routes.set(from, sourceRoute);
-                                routes.set(to, targetRoute);
-
-                                improved = true;
-                                break;
-                            }
-                        }
-
-                        if (improved) {
-                            break;
-                        }
-                    }
-
-                    if (improved) {
-                        break;
-                    }
-                }
-
-                if (improved) {
-                    break;
-                }
-            }
-
-            if (!improved) {
+            if (!moveOnePlace(ctx, days)) {
                 break;
             }
         }
     }
 
-    // =====================================================
-    // SẮP XẾP LỊCH TRÌNH TRONG MỘT NGÀY
-    // =====================================================
-
-
-    private void prioritizeDayOrder(
-            TravelPlan plan,
-            Attempt attempt,
-            TravelDistanceMatrixService.Matrix matrix,
-            Map<Long, List<PlaceOpeningHour>> hoursCache,
-            Map<Long, BigDecimal> costCache,
-            Place origin
+    private boolean moveOnePlace(
+            Context ctx,
+            List<Day> days
     ) {
 
-        // Không có GPS thì giữ nguyên kết quả cũ.
-        if (origin == null) {
+        double before = tripScore(ctx, days);
+
+        for (int from = 0;
+             from < days.size();
+             from++) {
+
+            Day source = days.get(from);
+
+            for (int i = 0;
+                 i < source.places().size();
+                 i++) {
+
+                List<Place> left =
+                        new ArrayList<>(source.places());
+
+                Place moving = left.remove(i);
+
+                Day shorter = scheduleDay(
+                        ctx,
+                        left,
+                        from
+                );
+
+                if (shorter == null) {
+                    continue;
+                }
+
+                for (int to = 0;
+                     to < days.size();
+                     to++) {
+
+                    if (to == from) {
+                        continue;
+                    }
+
+                    Day target = days.get(to);
+
+                    for (int pos = 0;
+                         pos <= target.places().size();
+                         pos++) {
+
+                        List<Place> added =
+                                new ArrayList<>(target.places());
+
+                        added.add(pos, moving);
+
+                        Day longer = scheduleDay(
+                                ctx,
+                                added,
+                                to
+                        );
+
+                        if (longer == null) {
+                            continue;
+                        }
+
+                        days.set(from, shorter);
+
+                        days.set(to, longer);
+
+                        // Giữ phương án mới nếu tốt hơn
+
+                        if (tripScore(ctx, days)
+                                + 0.01 < before) {
+
+                            return true;
+                        }
+
+                        // Khôi phục phương án cũ
+
+                        days.set(from, source);
+
+                        days.set(to, target);
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // =====================================================
+    // SẮP XẾP THỨ TỰ NGÀY THEO VỊ TRÍ GPS
+    // =====================================================
+
+    private void prioritizeDayOrder(
+            Context ctx,
+            List<Day> days
+    ) {
+
+        Place previous = ctx.origin();
+
+        if (previous == null) {
             return;
         }
 
-        List<List<Place>> assigned = attempt.assigned();
+        for (int d = 0; d < days.size(); d++) {
 
-        List<DayRoute> routes = attempt.routes();
+            Day current = days.get(d);
 
-        Place previous = origin;
+            int bestMinutes =
+                    current.places().isEmpty()
+                            ? Integer.MAX_VALUE
+                            : ctx.matrix().leg(
+                            previous,
+                            current.places().getFirst()
+                    ).planningMinutes();
 
-        for (int d = 0; d < routes.size(); d++) {
+            double bestScore = tripScore(
+                    ctx,
+                    days
+            );
 
             int bestIndex = d;
 
-            DayRoute bestCurrentRoute = routes.get(d);
+            Day first = current;
 
-            DayRoute bestOtherRoute = null;
+            Day second = null;
 
-            int bestTravelMinutes =
-                    Integer.MAX_VALUE;
-
-            double bestScore =
-                    tripScore(routes, matrix, origin);
-
-            // Khoảng cách từ điểm neo đến ngày hiện tại.
-            if (!routes.get(d).visits().isEmpty()) {
-
-                Place first = routes.get(d)
-                        .visits()
-                        .get(0)
-                        .place();
-
-                bestTravelMinutes =
-                        matrix.leg(previous, first)
-                                .minutes();
-            }
-
-            // Thử các nhóm địa điểm của những ngày sau.
             for (int next = d + 1;
-                 next < routes.size();
+                 next < days.size();
                  next++) {
 
-                if (assigned.get(next).isEmpty()) {
+                Day later = days.get(next);
+
+                if (later.places().isEmpty()) {
                     continue;
                 }
 
-                // Thử đưa toàn bộ nhóm ngày next
-                // về ngày d.
-                DayRoute candidateCurrent =
-                        scheduleDay(
-                                assigned.get(next),
-                                plan.getStartDate().plusDays(d),
-                                plan,
-                                matrix,
-                                hoursCache,
-                                costCache
-                        );
+                // Kiểm tra lại giờ mở cửa của cả hai ngày
 
-                if (candidateCurrent == null
-                        || candidateCurrent.visits().isEmpty()) {
-                    continue;
-                }
-
-                // Thử đưa nhóm ngày d sang ngày next.
-                DayRoute candidateOther =
-                        scheduleDay(
-                                assigned.get(d),
-                                plan.getStartDate().plusDays(next),
-                                plan,
-                                matrix,
-                                hoursCache,
-                                costCache
-                        );
-
-                if (candidateOther == null) {
-                    continue;
-                }
-
-                Place candidateFirst =
-                        candidateCurrent.visits()
-                                .get(0)
-                                .place();
-
-                int travelMinutes =
-                        matrix.leg(previous, candidateFirst)
-                                .minutes();
-
-                List<DayRoute> candidateRoutes =
-                        new ArrayList<>(routes);
-
-                candidateRoutes.set(d, candidateCurrent);
-
-                candidateRoutes.set(next, candidateOther);
-
-                double candidateScore =
-                        tripScore(
-                                candidateRoutes,
-                                matrix,
-                                origin
-                        );
-
-                // Ưu tiên nhóm gần điểm neo hơn.
-                // Nếu thời gian bằng nhau thì chọn
-                // phương án có tổng điểm thấp hơn.
-                boolean better =
-                        travelMinutes < bestTravelMinutes
-                                || (
-                                travelMinutes == bestTravelMinutes
-                                        && candidateScore < bestScore
-                        );
-
-                if (better) {
-
-                    bestIndex = next;
-
-                    bestTravelMinutes = travelMinutes;
-
-                    bestScore = candidateScore;
-
-                    bestCurrentRoute = candidateCurrent;
-
-                    bestOtherRoute = candidateOther;
-                }
-            }
-
-            // Hoán đổi toàn bộ nhóm của hai ngày.
-            if (bestIndex != d) {
-
-                Collections.swap(
-                        assigned,
-                        d,
-                        bestIndex
+                Day a = scheduleDay(
+                        ctx,
+                        later.places(),
+                        d
                 );
 
-                routes.set(d, bestCurrentRoute);
+                Day b = scheduleDay(
+                        ctx,
+                        current.places(),
+                        next
+                );
 
-                routes.set(bestIndex, bestOtherRoute);
+                if (a == null || b == null) {
+                    continue;
+                }
+
+                int minutes = ctx.matrix().leg(
+                        previous,
+                        a.places().getFirst()
+                ).planningMinutes();
+
+                days.set(d, a);
+
+                days.set(next, b);
+
+                double score = tripScore(ctx, days);
+
+                days.set(d, current);
+
+                days.set(next, later);
+
+                if (minutes < bestMinutes
+
+                        || (minutes == bestMinutes
+                        && score < bestScore)) {
+
+                    bestMinutes = minutes;
+                    bestScore = score;
+                    bestIndex = next;
+                    first = a;
+                    second = b;
+                }
             }
 
-            // Điểm cuối ngày hiện tại trở thành
-            // điểm xuất phát để xét ngày tiếp theo.
-            if (!routes.get(d).visits().isEmpty()) {
+            if (bestIndex != d) {
 
-                List<Visit> visits =
-                        routes.get(d).visits();
+                days.set(d, first);
 
-                previous = visits
-                        .get(visits.size() - 1)
-                        .place();
+                days.set(bestIndex, second);
+            }
+
+            if (!first.places().isEmpty()) {
+
+                previous = first.places().getLast();
             }
         }
     }
-    private DayRoute scheduleDay(
+
+    // =====================================================
+    // XẾP LỊCH CHI TIẾT TRONG MỘT NGÀY
+    // =====================================================
+
+    private Day scheduleDay(
+            Context ctx,
             List<Place> places,
-            LocalDate date,
-            TravelPlan plan,
-            TravelDistanceMatrixService.Matrix matrix,
-            Map<Long, List<PlaceOpeningHour>> hoursCache,
-            Map<Long, BigDecimal> costCache
+            int dayIndex
     ) {
 
         List<Visit> visits = new ArrayList<>();
@@ -1018,24 +908,38 @@ public class ItinerarySchedulingService {
         int cursor = DAY_START;
 
         double score = 0;
+
         long totalTravel = 0;
 
-        for (Place place : places) {
+        for (Place p : places) {
 
-            if (!"ACTIVE".equals(place.getStatus())) {
+            Window w = ctx.windows()
+                    .get(p.getPlaceId())[dayIndex];
+
+            if (w == null
+                    || !"ACTIVE".equals(p.getStatus())) {
+
                 return null;
             }
 
-            TravelDistanceMatrixService.Leg leg =
-                    previous == null
-                            ? new TravelDistanceMatrixService.Leg(
-                            0, 0, false
-                    )
-                            : matrix.leg(previous, place);
+            // Điểm đầu tiên trong ngày
 
-            int travel = leg.minutes();
+            Leg leg = previous == null
 
-            totalTravel += travel;
+                    ? new Leg(
+                    0,
+                    0,
+                    false
+            )
+
+                    : ctx.matrix().leg(
+                    previous,
+                    p
+            );
+
+            // Dùng thời gian dự phòng nếu thiếu tọa độ
+
+            int travel = leg.planningMinutes();
 
             long arrival = (long) cursor + travel;
 
@@ -1043,116 +947,132 @@ public class ItinerarySchedulingService {
                 return null;
             }
 
-            int duration = visitDurationMinutes(place);
-
-            OpeningWindow opening = openingWindow(
-                    place,
-                    date,
-                    hoursCache
-            );
-
-            if (opening == null) {
-                return null;
-            }
+            int length = duration(p);
 
             int start = Math.max(
                     (int) arrival,
-                    opening.from()
+                    w.from()
             );
 
-            // Ưu tiên các khung giờ ăn uống.
+            // Ưu tiên khung giờ ăn uống
 
-            if (isFood(place)) {
+            if (isFood(p)) {
 
                 start = preferredMealStart(
                         start,
-                        duration,
-                        opening.to()
+                        length,
+                        w.to()
                 );
             }
 
-            int end = start + duration;
+            int end = start + length;
 
-            if (end > opening.to() || end > DAY_END) {
+            // Không cho phép tràn giờ mở cửa hoặc sang ngày khác
+
+            if (end > w.to()
+                    || end > DAY_END) {
+
                 return null;
             }
 
             List<String> notes = new ArrayList<>();
 
-            if (travel > TravelDistanceMatrixService.FAR_MINUTES) {
+            if (leg.minutes() == null) {
 
                 notes.add(
-                        "Chặng di chuyển dài, khoảng "
-                                + travel + " phút."
+                        "Thiếu tọa độ để tính thời gian di chuyển. "
+                                + "Lịch tạm dành "
+                                + TravelDistanceMatrixService.UNKNOWN_LEG_BUFFER_MINUTES
+                                + " phút dự phòng cho chặng này."
                 );
 
-                score += (travel - 60) * 3.0;
+            } else {
+
+                // Chỉ cộng thời gian di chuyển có dữ liệu
+
+                totalTravel += leg.minutes();
+
+                if (travel > TravelDistanceMatrixService.FAR_MINUTES) {
+
+                    notes.add(
+                            "Chặng di chuyển dài, khoảng "
+                                    + travel
+                                    + " phút."
+                    );
+
+                    score += (
+                            travel
+                                    - TravelDistanceMatrixService.FAR_MINUTES
+                    ) * 3.0;
+                }
+
+                if (leg.estimated()) {
+
+                    notes.add(
+                            "Thời gian di chuyển chỉ là ước lượng, "
+                                    + "chưa có dữ liệu tuyến đường phù hợp."
+                    );
+                }
             }
 
-            if (leg.estimated()) {
+            if (isFood(p) && !isMealTime(start)) {
 
                 notes.add(
-                        "Thời gian di chuyển chỉ là ước lượng, "
-                                + "chưa có dữ liệu tuyến đường phù hợp."
-                );
-            }
-
-            if (isFood(place) && !isMealTime(start)) {
-
-                notes.add(
-                        "Địa điểm ăn uống nằm ngoài khung giờ "
-                                + "ăn được đề xuất."
+                        "Địa điểm ăn uống nằm ngoài khung giờ ăn được đề xuất."
                 );
 
                 score += 45;
             }
 
-            // Cộng chi phí chờ mở cửa.
+            // Tính điểm dựa trên thời gian chờ,
+            // thời gian di chuyển và khoảng cách
 
-            score += (start - arrival) * 0.25;
+            score += (start - arrival) * 0.25
+                    + travel
+                    + Math.max(
+                    0,
+                    leg.meters()
+            ) / 1000.0;
 
-            // Chi phí di chuyển là yếu tố chính.
+            String note = notes.isEmpty()
 
-            score += travel;
+                    ? null
 
-            if (leg.meters() >= 0) {
-                score += leg.meters() / 1000.0;
-            }
+                    : "[Cảnh báo lịch trình] "
+                    + String.join(" ", notes);
 
             visits.add(
                     new Visit(
-                            place,
+                            p,
                             toTime(start),
                             toTime(end),
-                            travel,
-                            costCache.get(place.getPlaceId()),
-                            notes.isEmpty()
-                                    ? null
-                                    : "[Cảnh báo lịch trình] "
-                                    + String.join(" ", notes),
-
+                            leg.minutes(),
+                            ctx.costs().get(p.getPlaceId()),
+                            note,
                             leg.distanceMeters()
                     )
             );
 
+            // Nghỉ 15 phút giữa hai hoạt động
+
             cursor = end + REST_MINUTES;
-            previous = place;
+
+            previous = p;
         }
 
-        // Phạt nếu các địa điểm trong cùng ngày
-        // phân bố quá xa nhau.
+        // Tìm khoảng cách thời gian lớn nhất giữa các điểm
 
         int diameter = 0;
 
-        for (int i = 0; i < places.size(); i++) {
+        int n = places.size();
 
-            for (int j = i + 1;
-                 j < places.size();
-                 j++) {
+        for (int i = 0; i < n; i++) {
+
+            for (int j = i + 1; j < n; j++) {
 
                 diameter = Math.max(
                         diameter,
-                        matrix.separation(
+                        ctx.matrix().separation(
                                 places.get(i),
                                 places.get(j)
                         )
@@ -1160,9 +1080,14 @@ public class ItinerarySchedulingService {
             }
         }
 
-        score += Math.max(0, diameter - 40) * 4.0;
+        // Phạt khi dồn nhiều địa điểm xa nhau vào cùng một ngày
 
-        // Phạt nếu tổng thời gian di chuyển quá nhiều.
+        score += Math.max(
+                0,
+                diameter - 40
+        ) * 4.0 * Math.max(0, n - 1);
+
+        // Phạt khi tổng thời gian di chuyển quá 120 phút
 
         score += Math.max(
                 0,
@@ -1170,23 +1095,25 @@ public class ItinerarySchedulingService {
                         - TravelDistanceMatrixService.DAILY_TRAVEL_WARNING
         ) * 2.0;
 
-        // Chỉ cân bằng số hoạt động nhẹ nhàng.
-        // Không để tiêu chí này lấn át khoảng cách.
-
-        score += places.size() * (double) places.size() * 4;
+        // Cân bằng số lượng hoạt động theo nhịp độ
 
         int excess = Math.max(
                 0,
-                places.size() - preferredDailyCount(plan)
+                n - preferredDailyCount(ctx.plan())
         );
 
-        score += excess * (double) excess * 15;
+        score += 4.0 * n * n
+                + 15.0 * excess * excess;
 
-        return new DayRoute(visits, score);
+        return new Day(
+                places,
+                visits,
+                score
+        );
     }
 
     // =====================================================
-    // BUSINESS RULES - KHUNG GIỜ ĂN UỐNG
+    // KHUNG GIỜ ĂN UỐNG
     // =====================================================
 
     private int preferredMealStart(
@@ -1195,80 +1122,83 @@ public class ItinerarySchedulingService {
             int closing
     ) {
 
-        int[][] mealWindows = {
-                {8 * 60, 9 * 60 + 30},
-                {11 * 60, 13 * 60 + 30},
-                {17 * 60 + 30, 19 * 60}
-        };
+        for (int[] meal : MEALS) {
 
-        for (int[] window : mealWindows) {
-
-            int candidate = Math.max(
+            int start = Math.max(
                     earliest,
-                    window[0]
+                    meal[0]
             );
 
-            if (candidate <= window[1]
-                    && candidate + duration <= closing
-                    && candidate + duration <= DAY_END
-                    && candidate - earliest <= 60) {
+            if (start <= meal[1]
+                    && start + duration <= closing
+                    && start - earliest <= 60) {
 
-                return candidate;
+                return start;
             }
         }
-
-        // Không thể vào giờ ăn ưu tiên:
-        // vẫn xếp, sau đó đưa ra cảnh báo.
 
         return earliest;
     }
 
     private boolean isMealTime(int minutes) {
 
-        return (minutes >= 8 * 60
-                && minutes <= 9 * 60 + 30)
+        for (int[] meal : MEALS) {
 
-                || (minutes >= 11 * 60
-                && minutes <= 13 * 60 + 30)
+            if (minutes >= meal[0]
+                    && minutes <= meal[1]) {
 
-                || (minutes >= 17 * 60 + 30
-                && minutes <= 19 * 60);
+                return true;
+            }
+        }
+
+        return false;
     }
 
-    private String categoryGroup(Place place) {
+    // =====================================================
+    // PHÂN LOẠI ĐỊA ĐIỂM
+    // =====================================================
 
-        PlaceCategory category = place.getCategory();
+    private String categoryGroup(Place p) {
+
+        PlaceCategory category = p.getCategory();
 
         if (category == null) {
             return "";
         }
 
         if (category.getParent() != null) {
+
             category = category.getParent();
         }
 
         return Objects.toString(
-                category.getCode(), ""
+                category.getCode(),
+                ""
         ).toLowerCase(Locale.ROOT);
     }
 
-    private boolean isFood(Place place) {
+    private boolean isFood(Place p) {
 
-        String group = categoryGroup(place);
+        String group = categoryGroup(p);
 
         return group.contains("fnb")
                 || group.contains("food")
                 || group.contains("restaurant");
     }
 
-    private int visitDurationMinutes(Place place) {
+    // =====================================================
+    // THỜI GIAN THAM QUAN TỪNG LOẠI ĐỊA ĐIỂM
+    // =====================================================
 
-        String group = categoryGroup(place);
+    private int duration(Place p) {
 
-        String code = place.getCategory() == null
+        String code = p.getCategory() == null
+
                 ? ""
+
                 : Objects.toString(
-                place.getCategory().getCode(), ""
+                p.getCategory().getCode(),
+                ""
         ).toLowerCase(Locale.ROOT);
 
         if (code.contains("cafe")
@@ -1277,9 +1207,11 @@ public class ItinerarySchedulingService {
             return 45;
         }
 
-        if (isFood(place)) {
+        if (isFood(p)) {
             return 75;
         }
+
+        String group = categoryGroup(p);
 
         if (group.contains("shopping")) {
             return 90;
@@ -1296,105 +1228,124 @@ public class ItinerarySchedulingService {
     // KIỂM TRA GIỜ MỞ CỬA
     // =====================================================
 
-    private OpeningWindow openingWindow(
-            Place place,
-            LocalDate date,
-            Map<Long, List<PlaceOpeningHour>> hoursCache
+    private Window openingWindow(
+            List<PlaceOpeningHour> hours,
+            LocalDate date
     ) {
 
-        List<PlaceOpeningHour> hours =
-                hoursCache.getOrDefault(
-                        place.getPlaceId(),
-                        List.of()
-                );
-
-        // Chưa có giờ mở cửa:
-        // sử dụng khung giờ mặc định.
+        // Khi địa điểm chưa có dữ liệu giờ mở cửa
 
         if (hours.isEmpty()) {
-            return new OpeningWindow(DAY_START, DAY_END);
+
+            return new Window(
+                    DAY_START,
+                    DAY_END
+            );
         }
 
-        PlaceOpeningHour opening = hours.stream()
-                .filter(h ->
-                        h.getDayOfWeek() != null
-                                && h.getDayOfWeek()
+        PlaceOpeningHour h = hours.stream()
+                .filter(
+                        row -> row.getDayOfWeek() != null
+
+                                && row.getDayOfWeek()
                                 == date.getDayOfWeek().getValue()
                 )
                 .findFirst()
                 .orElse(null);
 
-        if (opening == null
-                || Boolean.TRUE.equals(opening.getIsClosed())) {
+        if (h == null
+                || Boolean.TRUE.equals(h.getIsClosed())) {
 
             return null;
         }
 
-        int from = opening.getOpenTime() == null
-                ? DAY_START
-                : toMinutes(opening.getOpenTime());
+        int from = h.getOpenTime() == null
 
-        int to = opening.getCloseTime() == null
+                ? DAY_START
+
+                : toMinutes(h.getOpenTime());
+
+        int to = h.getCloseTime() == null
+
                 ? DAY_END
-                : toMinutes(opening.getCloseTime());
+
+                : toMinutes(h.getCloseTime());
+
+        // Trường hợp địa điểm mở cửa qua đêm
 
         if (to < from) {
+
             to = 24 * 60;
         }
 
         from = Math.max(from, DAY_START);
+
         to = Math.min(to, DAY_END);
 
-        return to <= from
-                ? null
-                : new OpeningWindow(from, to);
+        return to > from
+
+                ? new Window(from, to)
+
+                : null;
     }
 
     // =====================================================
-    // PHÂN BỔ ĐỊA ĐIỂM CHƯA XẾP ĐƯỢC
+    // TÌM NGÀY PHÙ HỢP CHO ĐỊA ĐIỂM ĐANG CHỜ
     // =====================================================
 
     private int nearestDay(
+            Context ctx,
             Place place,
             List<List<Visit>> days,
-            TravelDistanceMatrixService.Matrix matrix
+            boolean canOpen
     ) {
 
-        int bestDay = 0;
-        double bestScore = Double.POSITIVE_INFINITY;
+        int best = 0;
+
+        double bestScore =
+                Double.POSITIVE_INFINITY;
 
         for (int d = 0; d < days.size(); d++) {
 
-            List<Visit> day = days.get(d);
+            // Nếu có ngày mở cửa thì ưu tiên ngày đó
 
-            int maxSeparation = 0;
+            if (canOpen
+                    && ctx.windows()
+                    .get(place.getPlaceId())[d] == null) {
 
-            for (Visit visit : day) {
+                continue;
+            }
 
-                maxSeparation = Math.max(
-                        maxSeparation,
-                        matrix.separation(
-                                visit.place(),
+            int distance = 0;
+
+            for (Visit v : days.get(d)) {
+
+                distance = Math.max(
+                        distance,
+                        ctx.matrix().separation(
+                                v.place(),
                                 place
                         )
                 );
             }
 
-            double score = maxSeparation
-                    + day.size() * 5.0;
+            double score =
+                    distance
+                            + days.get(d).size() * 5.0;
 
             if (score < bestScore) {
 
                 bestScore = score;
-                bestDay = d;
+
+                best = d;
             }
         }
 
-        return bestDay;
+        return best;
     }
 
     // =====================================================
-    // CẢNH BÁO THEO NGÀY
+    // TỔNG HỢP CẢNH BÁO THEO NGÀY
     // =====================================================
 
     public List<String> dayWarnings(
@@ -1413,18 +1364,42 @@ public class ItinerarySchedulingService {
             return warnings;
         }
 
-        long travel = visits.stream()
-                .mapToLong(Visit::travelMinutes)
-                .sum();
+        long travel = 0;
 
-        if (travel > TravelDistanceMatrixService
-                .DAILY_TRAVEL_WARNING) {
+        int pending = 0;
+
+        boolean incomplete = false;
+
+        for (Visit v : visits) {
+
+            if (!v.hasTimeSlot()) {
+
+                pending++;
+
+            } else if (v.travelMinutes() == null) {
+
+                incomplete = true;
+
+            } else {
+
+                travel += v.travelMinutes();
+            }
+        }
+
+        // Cảnh báo nếu tổng thời gian di chuyển quá lớn
+
+        if (travel > TravelDistanceMatrixService.DAILY_TRAVEL_WARNING) {
+
+            String label = incomplete
+
+                    ? "Thời gian di chuyển dự kiến ít nhất "
+
+                    : "Tổng thời gian di chuyển dự kiến ";
 
             warnings.add(
-                    "Tổng thời gian di chuyển dự kiến "
-                            + travel + " phút. "
-                            + "Nên chuyển bớt các địa điểm xa "
-                            + "sang ngày khác."
+                    label
+                            + travel
+                            + " phút. Nên chuyển bớt các địa điểm xa sang ngày khác."
             );
         }
 
@@ -1433,43 +1408,49 @@ public class ItinerarySchedulingService {
         if (visits.size() > recommended) {
 
             warnings.add(
-                    "Có " + visits.size()
+                    "Đã chọn "
+                            + visits.size()
                             + " hoạt động, nhiều hơn nhịp độ đã chọn ("
-                            + recommended + " hoạt động/ngày)."
+                            + recommended
+                            + " hoạt động/ngày)."
             );
         }
-
-        long pending = visits.stream()
-                .filter(v -> v.start() == null
-                        || v.end() == null)
-                .count();
 
         if (pending > 0) {
 
             warnings.add(
-                    pending + " địa điểm chưa có khung giờ "
-                            + "phù hợp. Vui lòng điều chỉnh."
+                    pending
+                            + " địa điểm chưa có khung giờ phù hợp. "
+                            + "Vui lòng điều chỉnh."
             );
         }
 
         return warnings;
     }
 
+    // =====================================================
+    // NHỊP ĐỘ DU LỊCH
+    // =====================================================
+
     private int preferredDailyCount(TravelPlan plan) {
 
-        String pace = plan.getTravelPace() == null
-                ? "BALANCED"
-                : plan.getTravelPace();
+        return switch (
+                Objects.toString(
+                        plan.getTravelPace(),
+                        "BALANCED"
+                )
+                ) {
 
-        return switch (pace) {
             case "RELAXED" -> 3;
+
             case "PACKED" -> 6;
+
             default -> 4;
         };
     }
 
     // =====================================================
-    // TÍNH CHI PHÍ THAM KHẢO
+    // TÍNH CHI PHÍ DỰ KIẾN
     // =====================================================
 
     private BigDecimal referenceCost(
@@ -1477,19 +1458,19 @@ public class ItinerarySchedulingService {
             TravelPlan plan
     ) {
 
-        List<PlacePrice> rows =
-                prices.findByPlacePlaceIdOrderByPriceIdAsc(
-                        placeId
-                );
+        String currency = Objects.toString(
+                plan.getCurrency(),
+                "VND"
+        );
 
-        PlacePrice cheapest = rows.stream()
-                .filter(p -> p.getAmount() != null)
-                .filter(p ->
-                        Objects.equals(
-                                p.getCurrency(),
-                                plan.getCurrency() == null
-                                        ? "VND"
-                                        : plan.getCurrency()
+        PlacePrice price = prices
+                .findByPlacePlaceIdOrderByPriceIdAsc(placeId)
+                .stream()
+                .filter(
+                        p -> p.getAmount() != null
+
+                                && currency.equals(
+                                p.getCurrency()
                         )
                 )
                 .min(
@@ -1499,29 +1480,38 @@ public class ItinerarySchedulingService {
                 )
                 .orElse(null);
 
-        if (cheapest == null) {
+        if (price == null) {
             return null;
         }
 
-        String priceType = Objects.toString(
-                cheapest.getPriceType(), ""
+        String type = Objects.toString(
+                price.getPriceType(),
+                ""
         ).toUpperCase(Locale.ROOT);
 
         boolean perPerson =
-                priceType.contains("TICKET")
-                        || priceType.contains("MEAL")
-                        || priceType.contains("PERSON");
+                type.contains("TICKET")
+                        || type.contains("MEAL")
+                        || type.contains("PERSON");
 
-        int groupSize = plan.getGroupSize() == null
+        int size = plan.getGroupSize() == null
+
                 ? 1
+
                 : plan.getGroupSize();
 
         return perPerson
-                ? cheapest.getAmount().multiply(
-                BigDecimal.valueOf(groupSize)
+
+                ? price.getAmount().multiply(
+                BigDecimal.valueOf(size)
         )
-                : cheapest.getAmount();
+
+                : price.getAmount();
     }
+
+    // =====================================================
+    // CHUYỂN ĐỔI THỜI GIAN
+    // =====================================================
 
     private int toMinutes(LocalTime time) {
 
