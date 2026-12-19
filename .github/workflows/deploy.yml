@@ -1,0 +1,79 @@
+name: Deploy SmartTravel Backend
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dtrps-backend-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Build backend JAR
+        run: mvn -B clean package -DskipTests
+
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/dtrps_deploy
+          chmod 600 ~/.ssh/dtrps_deploy
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Upload backend JAR
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          scp -o BatchMode=yes \
+              -o StrictHostKeyChecking=yes \
+              -o IdentitiesOnly=yes \
+              -i ~/.ssh/dtrps_deploy \
+              target/dtrps-backend-0.0.1-SNAPSHOT.jar \
+              "$VPS_USER@$VPS_HOST:incoming/app.jar"
+
+      - name: Deploy backend on VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          ssh -o BatchMode=yes \
+              -o StrictHostKeyChecking=yes \
+              -o IdentitiesOnly=yes \
+              -i ~/.ssh/dtrps_deploy \
+              "$VPS_USER@$VPS_HOST" \
+              "sudo -n /usr/local/sbin/dtrps-deploy.sh"
+
+      - name: Verify production API
+        run: |
+          curl --fail --silent --show-error \
+               --max-time 15 \
+               "https://api.smarttravel.site/api/featured-places?limit=1" \
+               > /dev/null
+
+      - name: Cleanup SSH credentials
+        if: always()
+        run: rm -f ~/.ssh/dtrps_deploy
