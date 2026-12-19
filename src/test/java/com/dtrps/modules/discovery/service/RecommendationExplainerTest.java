@@ -9,6 +9,7 @@ import com.dtrps.modules.discovery.service.PlanProfileResolver.PlanProfile;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Set;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 class RecommendationExplainerTest {
@@ -59,6 +60,7 @@ class RecommendationExplainerTest {
   }
 
   @Test
+  @DisplayName("UTC015 Description says NOT suitable for elderly/kids → no suitability reason is given")
   void doesNotClaimSuitabilityWhenDescriptionSaysNotSuitable() {
     // Mô tả nói rõ KHÔNG phù hợp người lớn tuổi / trẻ nhỏ → không được đưa ra lý do "Phù hợp..."
     String desc = "Đường lên đỉnh rất dốc, nhiều bậc đá, không phù hợp cho người lớn tuổi và trẻ nhỏ.";

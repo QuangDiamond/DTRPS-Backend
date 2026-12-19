@@ -117,7 +117,7 @@ class OtpServiceTest {
     }
 
     @Test
-    @DisplayName("UTC0xx Code sent 59.5 seconds ago → still 429 (must wait the full 60s)")
+    @DisplayName("UTC047 Code sent 59.5 seconds ago → still 429 (must wait the full 60s)")
     void almostSixtySeconds_stillTooSoon() {
       pending("123456", NOW.minusMillis(59_500));
 
@@ -191,7 +191,7 @@ class OtpServiceTest {
     }
 
     @Test
-    @DisplayName("UTC0xx Code already verified → second verify rejected, first ticket still valid")
+    @DisplayName("UTC048 Code already verified → second verify rejected, first ticket still valid")
     void alreadyVerified_secondVerifyRejected() {
       EmailOtp otp = pending("123456", NOW.minusSeconds(120));
       String first = service.verify(EMAIL, "123456", REGISTER);

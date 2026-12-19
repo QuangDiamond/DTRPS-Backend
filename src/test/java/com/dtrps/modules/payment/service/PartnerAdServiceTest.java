@@ -610,7 +610,7 @@ class PartnerAdServiceTest {
     }
 
     @Test
-    @DisplayName("UTC0xx Quảng cáo bị admin gỡ: bỏ chọn rồi chọn lại → không được tự bật lại")
+    @DisplayName("UTC075 Quảng cáo bị admin gỡ: bỏ chọn rồi chọn lại → không được tự bật lại")
     void suspended_deselectThenReselect_mustNotRepublish() {
       Advertisement suspended = new Advertisement();
       suspended.setListing(listing(1, "APPROVED", "ACTIVE"));

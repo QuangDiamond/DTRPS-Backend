@@ -100,7 +100,7 @@ class WeatherImpactServiceTest {
   }
 
   @Test
-  @DisplayName("UTC0xx CHANGE_DAY chỉ gửi newEndTime=11:30 → hoạt động mới phải kết thúc lúc 11:30")
+  @DisplayName("UTC076 CHANGE_DAY chỉ gửi newEndTime=11:30 → hoạt động mới phải kết thúc lúc 11:30")
   void changeDay_usesRequestedEndTime() {
     when(itemRepository.findById(900L)).thenReturn(Optional.of(item));
     when(dayRepository.findByItineraryItineraryIdOrderByDayNumberAsc(ITINERARY_ID))
@@ -120,7 +120,7 @@ class WeatherImpactServiceTest {
   }
 
   @Test
-  @DisplayName("UTC0xx Hoạt động 09:30–10:30, giông bão từ 09:00 đến 10:00 → phải bị cảnh báo")
+  @DisplayName("UTC077 Hoạt động 09:30–10:30, giông bão từ 09:00 đến 10:00 → phải bị cảnh báo")
   void evaluate_activityStartingOnHalfHour_countsTheStormHourItOverlaps() {
     when(dayRepository.findByItineraryItineraryIdOrderByDayNumberAsc(ITINERARY_ID))
         .thenReturn(List.of(day1));

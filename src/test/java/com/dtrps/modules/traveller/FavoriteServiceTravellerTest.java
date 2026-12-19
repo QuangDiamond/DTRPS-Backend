@@ -245,9 +245,9 @@ class FavoriteServiceTravellerTest {
                 .isEqualTo(21L);
     }
 
-    // UTC0xx: Dia diem chua duoc duyet (DRAFT) khong duoc them vao yeu thich
+    // UTC026/027: Dia diem chua duoc duyet (DRAFT) khong duoc them vao yeu thich
     @Test
-    @DisplayName("UTC0xx - Place not public yet (DRAFT) → 404, favorite not saved")
+    @DisplayName("UTC026 - Place not public yet (DRAFT) → 404, favorite not saved")
     void addFavorite_draftPlace_rejected() {
 
         Place draft = testPlace();

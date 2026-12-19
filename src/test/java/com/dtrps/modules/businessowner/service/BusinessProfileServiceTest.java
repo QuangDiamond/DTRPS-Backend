@@ -195,7 +195,7 @@ class BusinessProfileServiceTest {
     }
 
     @Test
-    @DisplayName("UTC0xx Approved (ACTIVE) profile changes tax code → back to PENDING for re-review")
+    @DisplayName("UTC042 Approved (ACTIVE) profile changes tax code → back to PENDING for re-review")
     void active_taxCodeChanged_needsReview() {
       profile.setStatus("ACTIVE");
 

@@ -215,9 +215,9 @@ class UserServiceTravellerTest {
         verify(userRepository).findById(10L);
     }
 
-    // UTC0xx: Ho ten " A " qua duoc @Size(min = 2) nhung sau khi trim chi con 1 ky tu
+    // UTC026/027: Ho ten " A " qua duoc @Size(min = 2) nhung sau khi trim chi con 1 ky tu
     @Test
-    @DisplayName("UTC0xx - Name \" A \" passes validation but becomes \"A\" (1 char) after trim → must be rejected")
+    @DisplayName("UTC027 - Name \" A \" passes validation but becomes \"A\" (1 char) after trim → must be rejected")
     void updateProfile_nameTooShortAfterTrim_rejected() {
 
         UpdateProfileRequest request = new UpdateProfileRequest(" A ", null, null, null);

@@ -2,6 +2,7 @@ package com.dtrps.modules.notification.dto;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 class NotificationCategoryTest {
@@ -55,6 +56,7 @@ class NotificationCategoryTest {
   }
 
   @Test
+  @DisplayName("UTC018 AD_PAYMENT_REVIEW notification belongs to the ADS tab, not REVIEW")
   void adPaymentReviewIsAnAdsNotificationNotAReview() {
     // "Giao dịch cần kiểm tra" (AdPaymentResultService.flagForReview) là thông báo quảng cáo/thanh toán
     assertThat(NotificationCategory.of("AD_PAYMENT_REVIEW")).isEqualTo(NotificationCategory.ADS);

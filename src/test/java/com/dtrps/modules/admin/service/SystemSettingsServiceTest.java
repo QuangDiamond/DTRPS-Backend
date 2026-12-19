@@ -404,7 +404,7 @@ class SystemSettingsServiceTest {
     }
 
     @Test
-    @DisplayName("UTC0xx Banner saved again with only the level changed → version must change")
+    @DisplayName("UTC033 Banner saved again with only the level changed → version must change")
     void levelChanged_versionChanges() {
       banner(true, null, NOW.plus(Duration.ofHours(3)));
       long before = service.siteInfo().announcement().version();

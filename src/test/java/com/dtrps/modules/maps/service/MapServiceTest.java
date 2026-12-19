@@ -122,7 +122,7 @@ class MapServiceTest {
   }
 
   @Test
-  @DisplayName("UTC0xx plainText: \"&amp;lt;\" in an instruction is decoded once → \"&lt;\", not \"<\"")
+  @DisplayName("UTC030 plainText: \"&amp;lt;\" in an instruction is decoded once → \"&lt;\", not \"<\"")
   void plainText_decodesAmpersandEntitiesOnlyOnce() {
     String html = "Đi vào hẻm &amp;lt;số 5&amp;gt;";
 

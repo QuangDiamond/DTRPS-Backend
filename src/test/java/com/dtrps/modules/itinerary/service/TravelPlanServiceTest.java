@@ -229,7 +229,7 @@ class TravelPlanServiceTest {
     }
 
     @Test
-    @DisplayName("UTC0xx Chuyến đi 61 ngày → 400, hệ thống chỉ hỗ trợ chuyến 1–60 ngày")
+    @DisplayName("UTC083 Chuyến đi 61 ngày → 400, hệ thống chỉ hỗ trợ chuyến 1–60 ngày")
     void rejectsTripLongerThan60Days() {
       when(userRepository.findById(OWNER_ID)).thenReturn(Optional.of(owner));
       TravelPlanDtos.CreateRequest tooLong =
@@ -306,7 +306,7 @@ class TravelPlanServiceTest {
     }
 
     @Test
-    @DisplayName("UTC0xx Admin đã tắt loại hình 'beach'; kế hoạch cũ có 'beach' vẫn phải sửa được")
+    @DisplayName("UTC084 Admin đã tắt loại hình 'beach'; kế hoạch cũ có 'beach' vẫn phải sửa được")
     void keepsCategoryTurnedOffByAdminOnExistingPlan() {
       TravelPlan planned = plan("PLANNED");
       planned.setCategoryCodes(new ArrayList<>(List.of("beach")));
