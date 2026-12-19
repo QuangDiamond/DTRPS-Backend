@@ -14,6 +14,8 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Long
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   Optional<RefreshToken> findByTokenHash(String tokenHash);
 
+  boolean existsByFamilyIdAndRevokedAtIsNull(UUID familyId);
+
   @Modifying
   @Query(
       "update RefreshToken t set t.revokedAt = :now"

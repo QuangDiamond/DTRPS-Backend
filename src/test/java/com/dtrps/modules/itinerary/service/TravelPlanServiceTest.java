@@ -17,7 +17,6 @@ import com.dtrps.modules.itinerary.entity.TravelPlan;
 import com.dtrps.modules.itinerary.repository.ItineraryItemRepository;
 import com.dtrps.modules.itinerary.repository.ItineraryRepository;
 import com.dtrps.modules.itinerary.repository.ItinerarySummaryRepository;
-import com.dtrps.modules.itinerary.repository.PlanInterestRepository;
 import com.dtrps.modules.itinerary.repository.PlanPlaceRepository;
 import com.dtrps.modules.itinerary.repository.TravelPlanRepository;
 import com.dtrps.modules.itinerary.repository.TripDayProgressRepository;
@@ -34,6 +33,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -43,6 +43,9 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
+
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.lenient;
 
 @ExtendWith(MockitoExtension.class)
 class TravelPlanServiceTest {
@@ -54,7 +57,6 @@ class TravelPlanServiceTest {
   private static final LocalDate END = LocalDate.of(2026, 12, 3);
 
   @Mock private TravelPlanRepository planRepository;
-  @Mock private PlanInterestRepository planInterestRepository;
   @Mock private ItineraryRepository itineraryRepository;
   @Mock private ItineraryItemRepository itineraryItemRepository;
   @Mock private ItinerarySummaryRepository itinerarySummaryRepository;
@@ -67,16 +69,27 @@ class TravelPlanServiceTest {
   @Mock private PlaceCategoryRepository categoryRepository;
   @Mock private WeatherNotificationService weatherNotificationService;
   @Mock private com.dtrps.modules.poi.repository.ProvinceRepository provinceRepository;
+  @Mock private FormOptionService formOptionService;
+  @Mock private PreferenceQuestionService preferenceQuestionService;
 
   private TravelPlanService service;
   private User owner;
 
   @BeforeEach
   void setUp() {
+    lenient().when(formOptionService.validCodes(anyString())).thenReturn(
+        Set.of("VEGETARIAN", "LOCAL", "INTERNATIONAL", "SEAFOOD", "BUFFET", "FAST_FOOD",
+            "PASTRIES", "RELAXED", "BALANCED", "PACKED", "walk", "car", "motorbike"));
+    lenient().when(preferenceQuestionService.validCodes()).thenReturn(Set.of(
+        "PURPOSE_RELAX", "PURPOSE_ADVENTURE", "PURPOSE_BOND", "PURPOSE_FUN", "PURPOSE_CULTURE",
+        "PURPOSE_ROMANCE", "STYLE_QUIET", "STYLE_ACTIVE", "STYLE_FREE", "STYLE_PLANNED",
+        "STYLE_COMFORT", "STYLE_LOCAL", "EXPERIENCE_NATURE", "EXPERIENCE_FOOD",
+        "EXPERIENCE_PHOTO", "EXPERIENCE_OUTDOOR", "EXPERIENCE_ART_CULTURE",
+        "EXPERIENCE_WELLNESS", "MEMORY_PHOTOS", "MEMORY_STORIES", "MEMORY_UNFORGETTABLE",
+        "MEMORY_TOGETHER"));
     service =
         new TravelPlanService(
             planRepository,
-            planInterestRepository,
             itineraryRepository,
             itineraryItemRepository,
             itinerarySummaryRepository,
@@ -88,7 +101,9 @@ class TravelPlanServiceTest {
             userRepository,
             categoryRepository,
             weatherNotificationService,
-            provinceRepository);
+            provinceRepository,
+            formOptionService,
+            preferenceQuestionService);
     owner = new User();
     owner.setUserId(OWNER_ID);
   }
@@ -187,7 +202,6 @@ class TravelPlanServiceTest {
       assertThat(response.travelPace()).isEqualTo("BALANCED");
       assertThat(response.categoryCodes()).containsExactly("nightMarket", "beach");
       assertThat(response.allowedNextStatuses()).containsExactly("PLANNED", "CANCELLED");
-      verifyNoInteractions(planInterestRepository);
     }
 
     @Test
@@ -287,7 +301,6 @@ class TravelPlanServiceTest {
       assertThat(response.travelPace()).isEqualTo("PACKED");
       assertThat(response.status()).isEqualTo("PLANNED");
       assertThat(response.categoryCodes()).containsExactly("heritage");
-      verifyNoInteractions(planInterestRepository);
     }
 
     @Test
@@ -427,7 +440,7 @@ class TravelPlanServiceTest {
 
       service.delete(OWNER_ID, PLAN_ID);
 
-      InOrder order = inOrder(planRepository, planInterestRepository, tripDayProgressRepository);
+      InOrder order = inOrder(planRepository, tripDayProgressRepository);
       order.verify(planRepository).deleteActivityProgressByPlanId(PLAN_ID);
       order.verify(tripDayProgressRepository).deleteByPlanId(PLAN_ID);
       order.verify(planRepository).deleteTripProgressByPlanId(PLAN_ID);
@@ -436,7 +449,6 @@ class TravelPlanServiceTest {
       order.verify(planRepository).deleteItineraryDaysByPlanId(PLAN_ID);
       order.verify(planRepository).deleteItinerariesByPlanId(PLAN_ID);
       order.verify(planRepository).deletePlanPlacesByPlanId(PLAN_ID);
-      order.verify(planInterestRepository).deleteByPlanId(PLAN_ID);
       order.verify(planRepository).deleteTripFeedbackByPlanId(PLAN_ID);
       order.verify(planRepository).deletePlanById(PLAN_ID);
     }

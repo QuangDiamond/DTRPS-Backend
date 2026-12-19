@@ -9,6 +9,7 @@ import com.dtrps.modules.notification.service.NotificationService;
 import com.dtrps.security.CurrentUser;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import java.util.Map;
@@ -85,7 +86,13 @@ public class NotificationController {
    */
   @GetMapping(path = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
   @Operation(summary = "Luồng sự kiện realtime (SSE)")
-  public SseEmitter stream(@AuthenticationPrincipal Jwt jwt, Authentication authentication) {
+  public SseEmitter stream(
+      @AuthenticationPrincipal Jwt jwt,
+      Authentication authentication,
+      HttpServletResponse response) {
+    // Tắt buffering trên Nginx / reverse proxy để sự kiện SSE đẩy tới trình duyệt ngay lập tức
+    response.setHeader("X-Accel-Buffering", "no");
+    response.setHeader("Cache-Control", "no-cache, no-transform");
     boolean admin =
         authentication.getAuthorities().stream()
             .anyMatch(authority -> ADMIN_AUTHORITY.equals(authority.getAuthority()));

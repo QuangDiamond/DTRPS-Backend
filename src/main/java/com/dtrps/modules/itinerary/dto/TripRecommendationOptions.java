@@ -10,13 +10,15 @@ import java.util.Objects;
 public record TripRecommendationOptions(
     @NotEmpty @Size(max = 34) List<@NotBlank @Size(max = 50) String> provinceCodes,
     @Pattern(regexp = "car|motorbike|walk|bus|train|plane") String transport,
-    @Pattern(regexp = "ANY|" + TripRecommendationOptions.DINING_STYLE_CODES) String dining,
+    // Dining style codes are admin-managed (FormOptionService, group "DINING_STYLE"), so they
+    // can't be a compile-time @Pattern; checked instead in TravelPlanService.applyRecommendationOptions.
+    String dining,
     @Size(max = 20) List<@NotBlank @Size(max = 50) String> lodgingCodes,
     @Pattern(regexp = "DEFAULT|PLACE|BUDGET") String priority,
-    @Size(min = 1, max = 3) List<@NotBlank @Pattern(regexp = "walk|car|motorbike") String> transports,
-    @Size(max = 7) List<@NotBlank @Pattern(regexp = TripRecommendationOptions.DINING_STYLE_CODES) String> diningStyles) {
-
-  static final String DINING_STYLE_CODES = "VEGETARIAN|LOCAL|INTERNATIONAL|SEAFOOD|BUFFET|FAST_FOOD|PASTRIES";
+    // Transport codes are admin-managed (FormOptionService, group "TRANSPORT"), so they can't be
+    // a compile-time @Pattern either; checked in TravelPlanService.applyRecommendationOptions.
+    @Size(min = 1, max = 3) List<@NotBlank @Size(max = 50) String> transports,
+    @Size(max = 7) List<@NotBlank String> diningStyles) {
 
   public TripRecommendationOptions(List<String> provinceCodes, String transport, String dining,
       List<String> lodgingCodes, String priority) {
