@@ -3,6 +3,7 @@ package com.dtrps.modules.itinerary.service;
 import com.dtrps.exception.ApiException;
 import com.dtrps.modules.itinerary.entity.*;
 import com.dtrps.modules.itinerary.repository.*;
+import com.dtrps.modules.itinerary.service.ItinerarySchedulingService.TimedPoint;
 import com.dtrps.modules.itinerary.service.TravelDistanceMatrixService.Leg;
 import com.dtrps.modules.itinerary.service.TravelDistanceMatrixService.Matrix;
 import com.dtrps.modules.poi.entity.Place;
@@ -27,47 +28,21 @@ import static com.dtrps.modules.itinerary.service.TravelDistanceMatrixService.FA
 @Service
 public class ItineraryEditService {
 
-    // =====================================================
-    // CẤU HÌNH KIỂM TRA LỊCH TRÌNH
-    // =====================================================
-
-    private static final int LOCAL_MINUTES = 30;
-
-    private static final int REST_MINUTES = 15;
-
-    private static final String MARK =
-            "[Cảnh báo lịch trình]";
-
-    private static final String CROSS =
-            "Lịch có chặng dài giữa khu vực ";
-
-    private static final Set<String> LOCKED =
-            Set.of("IN_PROGRESS", "COMPLETED");
-
-    // =====================================================
-    // REPOSITORY VÀ SERVICE
-    // =====================================================
+    private static final int REST_MINUTES = ItinerarySchedulingService.REST;
+    private static final String MARK = "[Cảnh báo lịch trình]";
+    private static final String CROSS = ItinerarySchedulingService.CROSS;
+    private static final Set<String> LOCKED = Set.of("IN_PROGRESS", "COMPLETED");
 
     private final TravelPlanRepository plans;
-
     private final ItineraryRepository itineraries;
-
     private final ItineraryDayRepository days;
-
     private final ItineraryItemRepository items;
-
     private final TripProgressRepository progress;
-
     private final TripDayProgressRepository dayProgress;
-
     private final PlanPlaceRepository selected;
-
     private final PlaceRepository places;
-
     private final PlaceOpeningHourRepository hours;
-
     private final PlacePriceRepository prices;
-
     private final TravelDistanceMatrixService distanceMatrix;
 
     public ItineraryEditService(
@@ -96,10 +71,6 @@ public class ItineraryEditService {
         this.distanceMatrix = distanceMatrix;
     }
 
-    // =====================================================
-    // DTO CHỈNH SỬA LỊCH TRÌNH
-    // =====================================================
-
     public record EditRequest(
             Long itineraryId,
             Long itemId,
@@ -109,34 +80,13 @@ public class ItineraryEditService {
             Long swapWithItemId
     ) {}
 
-    // =====================================================
-    // DỮ LIỆU HỖ TRỢ KIỂM TRA LỊCH TRÌNH
-    // =====================================================
-
     record DayRows(
             ItineraryDay day,
             List<ItineraryItem> rows,
             boolean locked
     ) {}
 
-    record Route(
-            Long from,
-            Long to
-    ) {}
-
-    private record AreaPair(
-            int low,
-            int high
-    ) {}
-
-    private record Crossing(
-            ItineraryItem from,
-            ItineraryItem to
-    ) {}
-
-    // =====================================================
-    // HÀM CHÍNH CHỈNH SỬA LỊCH TRÌNH
-    // =====================================================
+    record Route(Long from, Long to) {}
 
     @Transactional
     public void edit(
@@ -144,59 +94,32 @@ public class ItineraryEditService {
             Long planId,
             EditRequest request
     ) {
-
-        // BƯỚC 1. Kiểm tra dữ liệu đầu vào
-
         if (request == null
                 || request.itineraryId() == null
                 || request.itemId() == null) {
 
-            throw invalid(
-                    "Thiếu mã lịch trình hoặc hoạt động."
-            );
+            throw invalid("Thiếu mã lịch trình hoặc hoạt động.");
         }
-
-        // BƯỚC 2. Lấy và khóa kế hoạch du lịch
 
         TravelPlan plan = plans.lockById(planId)
                 .orElseThrow(this::notFound);
 
-        // Kiểm tra quyền sở hữu
-
-        if (!Objects.equals(
-                plan.getUser().getUserId(),
-                userId
-        )) {
+        if (!Objects.equals(plan.getUser().getUserId(), userId)) {
             throw notFound();
         }
 
-        // BƯỚC 3. Kiểm tra trạng thái chuyến đi
-
-        if ("COMPLETED".equals(plan.getStatus())
-
-                || "CANCELLED".equals(plan.getStatus())
-
-                || progress
+        if (finished(plan.getStatus()) || progress
                 .findByItineraryPlanPlanIdOrderByProgressIdAsc(planId)
                 .stream()
-
                 .anyMatch(p ->
                         p.getCompletedAt() != null
-
-                                || "COMPLETED".equals(
-                                p.getStatus()
-                        )
-
-                                || "CANCELLED".equals(
-                                p.getStatus()
-                        ))) {
+                                || finished(p.getStatus())
+                )) {
 
             throw conflict(
                     "Không thể sửa chuyến đi đã hoàn thành hoặc đã hủy."
             );
         }
-
-        // BƯỚC 4. Lấy phiên bản lịch trình ACTIVE
 
         Itinerary active = itineraries
                 .findFirstByPlanPlanIdAndStatusOrderByVersionNumberDesc(
@@ -209,60 +132,35 @@ public class ItineraryEditService {
                 active.getItineraryId(),
                 request.itineraryId()
         )) {
-
             throw conflict(
                     "Lịch trình đã đổi phiên bản. Vui lòng tải lại."
             );
         }
 
-        // BƯỚC 5. Lấy toàn bộ ngày trong chuyến đi
+        List<DayRows> trip = loadDays(active.getItineraryId());
 
-        List<DayRows> trip = loadDays(
-                active.getItineraryId()
-        );
-
-        Map<Long, ItineraryItem> byId =
-                new HashMap<>();
+        Map<Long, ItineraryItem> byId = new HashMap<>();
 
         for (DayRows day : trip) {
-
             for (ItineraryItem row : day.rows()) {
-
-                byId.put(
-                        row.getItemId(),
-                        row
-                );
+                byId.put(row.getItemId(), row);
             }
         }
 
-        // BƯỚC 6. Tìm hoạt động cần chỉnh sửa
-
-        ItineraryItem first =
-                byId.get(request.itemId());
+        ItineraryItem first = byId.get(request.itemId());
 
         requireEditable(first, trip);
 
         Set<Long> changed = new HashSet<>();
 
-        changed.add(
-                first.getDay().getDayId()
-        );
+        changed.add(first.getDay().getDayId());
 
-        // Lưu các chặng trước khi chỉnh sửa
-
-        Map<Long, Route> before =
-                previousRoutes(trip);
-
-        // =================================================
-        // TRƯỜNG HỢP 1. HOÁN ĐỔI HAI ĐỊA ĐIỂM
-        // =================================================
+        Map<Long, Route> before = previousRoutes(trip);
 
         if (request.swapWithItemId() != null) {
 
             if (request.placeId() != null
-
                     || request.startTime() != null
-
                     || request.endTime() != null) {
 
                 throw invalid(
@@ -270,59 +168,36 @@ public class ItineraryEditService {
                 );
             }
 
-            if (request.itemId().equals(
-                    request.swapWithItemId()
-            )) {
-
-                throw invalid(
-                        "Hãy chọn hoạt động khác."
-                );
+            if (request.itemId().equals(request.swapWithItemId())) {
+                throw invalid("Hãy chọn hoạt động khác.");
             }
 
-            ItineraryItem second =
-                    byId.get(request.swapWithItemId());
+            ItineraryItem second = byId.get(
+                    request.swapWithItemId()
+            );
 
             requireEditable(second, trip);
 
-            requireDestination(
-                    first.getPlace(),
-                    plan
-            );
+            requireDestination(first.getPlace(), plan);
 
-            requireDestination(
-                    second.getPlace(),
-                    plan
-            );
+            requireDestination(second.getPlace(), plan);
 
-            changed.add(
-                    second.getDay().getDayId()
-            );
+            changed.add(second.getDay().getDayId());
 
             swap(first, second);
 
         } else {
 
-            // =============================================
-            // TRƯỜNG HỢP 2. ĐỔI GIỜ HOẶC THAY ĐỊA ĐIỂM
-            // =============================================
-
             if (request.startTime() == null
-
                     || request.endTime() == null
-
-                    || !request.endTime().isAfter(
-                    request.startTime()
-            )) {
+                    || !request.endTime().isAfter(request.startTime())) {
 
                 throw invalid(
                         "Hãy nhập đủ giờ. Giờ kết thúc phải sau giờ bắt đầu."
                 );
             }
 
-            // Kiểm tra người dùng có thay đổi địa điểm không
-
             if (request.placeId() != null
-
                     && !request.placeId().equals(
                     first.getPlace().getPlaceId()
             )) {
@@ -335,16 +210,10 @@ public class ItineraryEditService {
                 );
             }
 
-            first.setStartTime(
-                    request.startTime()
-            );
+            first.setStartTime(request.startTime());
 
-            first.setEndTime(
-                    request.endTime()
-            );
+            first.setEndTime(request.endTime());
         }
-
-        // BƯỚC 7. Kiểm tra và cập nhật lại toàn chuyến đi
 
         refresh(
                 plan,
@@ -355,13 +224,13 @@ public class ItineraryEditService {
         );
     }
 
-    // =====================================================
-    // LẤY DANH SÁCH NGÀY VÀ HOẠT ĐỘNG
-    // Gọi trong transaction đã khóa TravelPlan
-    // =====================================================
+    private static boolean finished(String status) {
+        return "COMPLETED".equals(status)
+                || "CANCELLED".equals(status);
+    }
 
+    // Luôn khóa kế hoạch trước, sau đó khóa các ngày theo thứ tự tăng dần.
     List<DayRows> loadDays(Long itineraryId) {
-
         List<DayRows> trip = new ArrayList<>();
 
         for (var ref : days
@@ -393,33 +262,21 @@ public class ItineraryEditService {
                     )
             );
 
-            trip.add(
-                    new DayRows(
-                            day,
-                            rows,
-                            locked
-                    )
-            );
+            trip.add(new DayRows(day, rows, locked));
         }
 
         return trip;
     }
 
-    // =====================================================
-    // KIỂM TRA QUYỀN CHỈNH SỬA HOẠT ĐỘNG
-    // =====================================================
-
     private void requireEditable(
             ItineraryItem item,
             List<DayRows> trip
     ) {
-
         if (item == null) {
             throw notFound();
         }
 
         if (!"PLANNED".equals(item.getStatus())
-
                 || items.countActivityProgressForItem(
                 item.getItemId()
         ) > 0) {
@@ -431,7 +288,6 @@ public class ItineraryEditService {
 
         if (trip.stream().anyMatch(
                 d -> d.locked()
-
                         && d.day().getDayId().equals(
                         item.getDay().getDayId()
                 )
@@ -443,76 +299,44 @@ public class ItineraryEditService {
         }
     }
 
-    // =====================================================
-    // KIỂM TRA ĐỊA ĐIỂM THUỘC TỈNH THÀNH CỦA CHUYẾN ĐI
-    // =====================================================
-
     private void requireDestination(
             Place place,
             TravelPlan plan
     ) {
-
         if (!"ACTIVE".equals(place.getStatus())) {
-
-            throw invalid(
-                    "Địa điểm chưa hoạt động."
-            );
+            throw invalid("Địa điểm chưa hoạt động.");
         }
 
-        if (!plan.includesProvince(
-                place.getProvince()
-        )) {
-
+        if (!plan.includesProvince(place.getProvince())) {
             throw invalid(
                     "Địa điểm phải thuộc tỉnh/thành của chuyến đi."
             );
         }
     }
 
-    // =====================================================
-    // HOÁN ĐỔI HAI ĐỊA ĐIỂM
-    // Giữ nguyên khung giờ của từng hoạt động
-    // =====================================================
-
+    // Giữ ngày và khung giờ của từng ô.
+    // Chi phí và ghi chú đi theo địa điểm.
     private void swap(
             ItineraryItem a,
             ItineraryItem b
     ) {
-
         Place place = a.getPlace();
 
         BigDecimal cost = a.getEstimatedCost();
 
         String notes = a.getNotes();
 
-        a.setPlace(
-                b.getPlace()
-        );
-
-        a.setEstimatedCost(
-                b.getEstimatedCost()
-        );
-
-        a.setNotes(
-                b.getNotes()
-        );
+        a.setPlace(b.getPlace());
+        a.setEstimatedCost(b.getEstimatedCost());
+        a.setNotes(b.getNotes());
 
         b.setPlace(place);
-
         b.setEstimatedCost(cost);
-
         b.setNotes(notes);
 
-        // Cho phép kiểm tra thời tiết lại sau khi đổi điểm
-
         a.setWeatherNotifiedDate(null);
-
         b.setWeatherNotifiedDate(null);
     }
-
-    // =====================================================
-    // THAY THẾ ĐỊA ĐIỂM
-    // =====================================================
 
     private void replace(
             TravelPlan plan,
@@ -520,23 +344,12 @@ public class ItineraryEditService {
             Long placeId,
             Collection<ItineraryItem> all
     ) {
-
         Place place = places.findById(placeId)
                 .orElseThrow(this::notFound);
 
-        requireDestination(
-                place,
-                plan
-        );
+        requireDestination(place, plan);
 
-        // Không cho phép thêm trùng địa điểm
-
-        if (all.stream().anyMatch(
-                i -> placeId.equals(
-                        i.getPlace().getPlaceId()
-                )
-        )) {
-
+        if (hasVisit(all, placeId)) {
             throw conflict(
                     "Địa điểm này đã có trong lịch trình. "
                             + "Hãy dùng chức năng hoán đổi."
@@ -544,8 +357,6 @@ public class ItineraryEditService {
         }
 
         Long oldId = item.getPlace().getPlaceId();
-
-        Long planId = plan.getPlanId();
 
         item.setPlace(place);
 
@@ -555,79 +366,79 @@ public class ItineraryEditService {
 
         item.setWeatherNotifiedDate(null);
 
-        // Đồng bộ lại danh sách địa điểm đã chọn
+        syncSelection(
+                plan,
+                oldId,
+                place,
+                all
+        );
+    }
 
-        if (all.stream().noneMatch(
-                i -> oldId.equals(
-                        i.getPlace().getPlaceId()
-                )
-        )) {
+    private static boolean hasVisit(
+            Collection<ItineraryItem> all,
+            Long placeId
+    ) {
+        return all.stream().anyMatch(
+                i -> !"CANCELLED".equals(i.getStatus())
+                        && placeId.equals(i.getPlace().getPlaceId())
+        );
+    }
 
-            selected
-                    .findByPlanPlanIdAndPlacePlaceId(
-                            planId,
-                            oldId
-                    )
-                    .ifPresent(selected::delete);
+    // Dùng chung với ItineraryItemService trong cùng giao dịch
+    // đã khóa TravelPlan.
+    void syncSelection(
+            TravelPlan plan,
+            Long oldId,
+            Place added,
+            Collection<ItineraryItem> all
+    ) {
+        Long planId = plan.getPlanId();
+
+        // Chỉ bỏ điểm cũ khi không còn lượt ghé nào.
+        if (oldId != null && !hasVisit(all, oldId)) {
+
+            selected.findByPlanPlanIdAndPlacePlaceId(
+                    planId,
+                    oldId
+            ).ifPresent(selected::delete);
         }
 
-        if (!selected.existsByPlanPlanIdAndPlacePlaceId(
+        // Giữ nguyên độ ưu tiên nếu người dùng đã chọn địa điểm này.
+        if (added != null
+                && !selected.existsByPlanPlanIdAndPlacePlaceId(
                 planId,
-                placeId
+                added.getPlaceId()
         )) {
 
             PlanPlace row = new PlanPlace();
 
             row.setPlan(plan);
-
-            row.setPlace(place);
-
+            row.setPlace(added);
             row.setPriority(0);
-
             row.setSource("USER");
 
             selected.save(row);
         }
     }
 
-    // =====================================================
-    // KIỂM TRA HOẠT ĐỘNG ĐÃ CÓ ĐỦ GIỜ
-    // =====================================================
-
-    private static boolean timed(
-            ItineraryItem item
-    ) {
-
+    private static boolean timed(ItineraryItem item) {
         return item.getStartTime() != null
                 && item.getEndTime() != null;
     }
-
-    // =====================================================
-    // XÁC ĐỊNH MỘT CHẶNG DI CHUYỂN
-    // =====================================================
 
     private static Route route(
             ItineraryItem from,
             ItineraryItem to
     ) {
-
         return new Route(
                 from == null
                         ? null
                         : from.getPlace().getPlaceId(),
-
                 to.getPlace().getPlaceId()
         );
     }
 
-    // =====================================================
-    // LƯU DANH SÁCH CÁC CHẶNG TRƯỚC KHI CHỈNH SỬA
-    // =====================================================
-
-    Map<Long, Route> previousRoutes(
-            List<DayRows> trip
-    ) {
-
+    Map<Long, Route> previousRoutes(List<DayRows> trip) {
         Map<Long, Route> result = new HashMap<>();
 
         for (DayRows day : trip) {
@@ -638,7 +449,6 @@ public class ItineraryEditService {
 
                 if (!"PLANNED".equals(item.getStatus())
                         || !timed(item)) {
-
                     continue;
                 }
 
@@ -654,10 +464,6 @@ public class ItineraryEditService {
         return result;
     }
 
-    // =====================================================
-    // KIỂM TRA LẠI TOÀN BỘ LỊCH TRÌNH
-    // =====================================================
-
     void refresh(
             TravelPlan plan,
             List<DayRows> trip,
@@ -665,7 +471,6 @@ public class ItineraryEditService {
             Map<Long, Route> before,
             boolean sortByTime
     ) {
-
         List<DayRows> routes = new ArrayList<>();
 
         List<Place> points = new ArrayList<>();
@@ -677,14 +482,12 @@ public class ItineraryEditService {
             );
 
             if (edited && day.locked()) {
-
                 throw conflict(
                         "Ngày này đã bắt đầu hoặc hoàn thành."
                 );
             }
 
-            List<ItineraryItem> rows =
-                    new ArrayList<>();
+            List<ItineraryItem> rows = new ArrayList<>();
 
             for (ItineraryItem item : day.rows()) {
 
@@ -694,17 +497,12 @@ public class ItineraryEditService {
 
                 rows.add(item);
 
-                // Chỉ lấy điểm đã có giờ để tính tuyến
-
                 if (timed(item)) {
                     points.add(item.getPlace());
                 }
             }
 
-            // Sắp xếp lại những ngày bị chỉnh sửa
-
             if (edited && sortByTime) {
-
                 sortRows(
                         rows,
                         day.rows()
@@ -720,23 +518,18 @@ public class ItineraryEditService {
             );
         }
 
-        // Xây dựng ma trận dùng chung cho toàn chuyến
-
+        // Dùng một ma trận cho cả chuyến.
+        // Chỉ tính lại chi tiết các ngày vừa sửa.
         Matrix matrix = distanceMatrix.build(
                 plan,
                 points
         );
 
-        Map<Long, List<String>> local =
-                new HashMap<>();
-
-        // Kiểm tra chi tiết những ngày bị ảnh hưởng
+        Map<Long, List<String>> local = new HashMap<>();
 
         for (DayRows day : routes) {
 
-            if (changed.contains(
-                    day.day().getDayId()
-            )) {
+            if (changed.contains(day.day().getDayId())) {
 
                 validateDay(
                         plan,
@@ -748,16 +541,12 @@ public class ItineraryEditService {
             }
         }
 
-        // Kiểm tra di chuyển lặp giữa nhiều ngày
-
-        Map<Long, String> repeated =
-                repeatedAreas(
-                        routes,
-                        points,
-                        matrix
-                );
-
-        // Cập nhật hoặc xóa cảnh báo đã hết hiệu lực
+        // Cảnh báo đi qua cùng hai khu xa nhau
+        // có thể thay đổi ở nhiều ngày.
+        Map<Long, String> repeated = repeatedAreas(
+                routes,
+                matrix
+        );
 
         for (DayRows day : routes) {
 
@@ -780,19 +569,11 @@ public class ItineraryEditService {
         items.flush();
     }
 
-    // =====================================================
-    // SẮP XẾP LẠI THỨ TỰ HOẠT ĐỘNG THEO GIỜ
-    // =====================================================
-
     private void sortRows(
             List<ItineraryItem> rows,
             List<ItineraryItem> all
     ) {
-
         var old = new ArrayList<>(rows);
-
-        // Điểm có giờ được xếp trước
-        // Điểm chưa có giờ được đưa xuống cuối
 
         rows.sort(
                 Comparator.comparing(
@@ -800,7 +581,6 @@ public class ItineraryEditService {
                                 timed(i)
                                         ? i.getStartTime()
                                         : null,
-
                         Comparator.nullsLast(
                                 Comparator.naturalOrder()
                         )
@@ -818,25 +598,19 @@ public class ItineraryEditService {
                 .max()
                 .orElse(0);
 
-        if ((long) max + rows.size()
-                > Integer.MAX_VALUE) {
-
+        if ((long) max + rows.size() > Integer.MAX_VALUE) {
             throw conflict(
                     "Thứ tự hoạt động đã đạt giới hạn."
             );
         }
 
-        // Giữ các vị trí của hoạt động không còn là PLANNED
-
+        // Đổi qua vị trí tạm để tránh trùng khóa
+        // UNIQUE(day_id, item_order).
         List<Integer> slots = old.stream()
                 .map(ItineraryItem::getItemOrder)
                 .toList();
 
-        // Giai đoạn 1. Chuyển sang thứ tự tạm
-        // Tránh vi phạm UNIQUE(day_id, item_order)
-
         for (int i = 0; i < rows.size(); i++) {
-
             rows.get(i).setItemOrder(
                     max + i + 1
             );
@@ -844,8 +618,7 @@ public class ItineraryEditService {
 
         items.flush();
 
-        // Giai đoạn 2. Gán thứ tự chính thức
-
+        // Giữ các vị trí của hoạt động ngoài trạng thái PLANNED.
         for (int i = 0; i < rows.size(); i++) {
 
             rows.get(i).setItemOrder(
@@ -858,10 +631,6 @@ public class ItineraryEditService {
         items.flush();
     }
 
-    // =====================================================
-    // KIỂM TRA LỊCH TRÌNH TRONG NGÀY
-    // =====================================================
-
     private void validateDay(
             TravelPlan plan,
             DayRows data,
@@ -869,7 +638,6 @@ public class ItineraryEditService {
             Map<Long, Route> before,
             Map<Long, List<String>> local
     ) {
-
         ItineraryDay day = data.day();
 
         LocalDate date = plan.getStartDate()
@@ -894,10 +662,7 @@ public class ItineraryEditService {
                     alerts
             );
 
-            // =============================================
-            // ĐỊA ĐIỂM CHƯA CÓ KHUNG GIỜ
-            // =============================================
-
+            // Địa điểm chưa có khung giờ.
             if (!timed(item)) {
 
                 item.setTravelTimeMinutes(null);
@@ -916,28 +681,15 @@ public class ItineraryEditService {
                 continue;
             }
 
-            // =============================================
-            // KIỂM TRA GIỜ MỞ CỬA
-            // =============================================
-
             checkOpeningHours(
                     item,
                     date,
                     alerts
             );
 
-            // =============================================
-            // TÍNH LẠI THỜI GIAN VÀ KHOẢNG CÁCH
-            // =============================================
-
+            // Tính lại thời gian và khoảng cách di chuyển.
             Leg leg = previous == null
-
-                    ? new Leg(
-                    0,
-                    0,
-                    false
-            )
-
+                    ? new Leg(0, 0, false)
                     : matrix.leg(
                     previous.getPlace(),
                     item.getPlace()
@@ -951,19 +703,13 @@ public class ItineraryEditService {
                     leg.distanceMeters()
             );
 
-            // Xóa phương tiện cũ nếu tuyến đường thay đổi
-
+            // Xóa phương tiện cũ khi chặng đường thay đổi.
             if (!Objects.equals(
                     before.get(item.getItemId()),
                     route(previous, item)
             )) {
-
                 item.setTransportMode(null);
             }
-
-            // =============================================
-            // KIỂM TRA DỮ LIỆU DI CHUYỂN
-            // =============================================
 
             if (minutes == null) {
 
@@ -995,10 +741,7 @@ public class ItineraryEditService {
                 }
             }
 
-            // =============================================
-            // KIỂM TRA TRÙNG GIỜ VÀ THỜI GIAN NGHỈ
-            // =============================================
-
+            // Kiểm tra trùng giờ và thời gian nghỉ.
             if (previous != null) {
 
                 long gap = ChronoUnit.MINUTES.between(
@@ -1006,17 +749,13 @@ public class ItineraryEditService {
                         item.getStartTime()
                 );
 
-                // Kiểm tra cả trường hợp một hoạt động dài
-                // bao trùm nhiều hoạt động phía sau
-
                 if (item.getStartTime().isBefore(latestEnd)) {
 
                     alerts.add(
                             "Hoạt động bị trùng thời gian với hoạt động trước."
                     );
 
-                } else if (minutes != null
-                        && gap < minutes) {
+                } else if (minutes != null && gap < minutes) {
 
                     alerts.add(
                             "Không đủ thời gian di chuyển. "
@@ -1037,7 +776,6 @@ public class ItineraryEditService {
             }
 
             if (latestEnd == null
-
                     || item.getEndTime().isAfter(latestEnd)) {
 
                 latestEnd = item.getEndTime();
@@ -1046,10 +784,7 @@ public class ItineraryEditService {
             previous = item;
         }
 
-        // =================================================
-        // TỔNG HỢP CẢNH BÁO CỦA NGÀY
-        // =================================================
-
+        // Tổng hợp cảnh báo của ngày.
         List<String> daily = new ArrayList<>();
 
         if (data.rows().isEmpty()) {
@@ -1059,14 +794,10 @@ public class ItineraryEditService {
             );
         }
 
-        // Cảnh báo tổng thời gian di chuyển
-
         if (total > DAILY_TRAVEL_WARNING) {
 
             String label = incomplete
-
                     ? "Thời gian di chuyển dự kiến ít nhất "
-
                     : "Tổng thời gian di chuyển dự kiến ";
 
             daily.add(
@@ -1076,30 +807,13 @@ public class ItineraryEditService {
             );
         }
 
-        // Kiểm tra nhịp độ du lịch
-
-        int limit = switch (
-                Objects.toString(
-                        plan.getTravelPace(),
-                        "BALANCED"
-                )
-                ) {
-
-            case "RELAXED" -> 3;
-
-            case "PACKED" -> 6;
-
-            default -> 4;
-        };
-
-        if (data.rows().size() > limit) {
+        if (data.rows().size()
+                > ItinerarySchedulingService.preferredDailyCount(plan)) {
 
             daily.add(
                     "Số lượng hoạt động vượt quá nhịp độ du lịch đã chọn."
             );
         }
-
-        // Cảnh báo hoạt động chưa có giờ
 
         if (pending > 0) {
 
@@ -1116,22 +830,22 @@ public class ItineraryEditService {
         );
     }
 
-    // =====================================================
-    // KIỂM TRA GIỜ MỞ CỬA CỦA ĐỊA ĐIỂM
-    // =====================================================
-
     private void checkOpeningHours(
             ItineraryItem item,
             LocalDate date,
             List<String> alerts
     ) {
-
         var schedule = hours
                 .findByPlacePlaceIdOrderByDayOfWeekAsc(
                         item.getPlace().getPlaceId()
                 );
 
         if (schedule.isEmpty()) {
+
+            alerts.add(
+                    "Chưa có dữ liệu giờ mở cửa. Hãy kiểm tra trước khi đi."
+            );
+
             return;
         }
 
@@ -1140,10 +854,8 @@ public class ItineraryEditService {
         for (PlaceOpeningHour h : schedule) {
 
             if (h.getDayOfWeek() == null
-
                     || h.getDayOfWeek()
                     != date.getDayOfWeek().getValue()
-
                     || Boolean.TRUE.equals(h.getIsClosed())) {
 
                 continue;
@@ -1157,9 +869,7 @@ public class ItineraryEditService {
 
             boolean overnight =
                     open != null
-
                             && close != null
-
                             && close.isBefore(open);
 
             if ((open == null
@@ -1180,264 +890,98 @@ public class ItineraryEditService {
         );
     }
 
-    // =====================================================
-    // KIỂM TRA HAI ĐỊA ĐIỂM CÓ GẦN NHAU
-    // =====================================================
-
-    private boolean near(
-            Matrix matrix,
-            Place a,
-            Place b
-    ) {
-
-        Integer ab = matrix.leg(a, b).minutes();
-
-        Integer ba = matrix.leg(b, a).minutes();
-
-        return ab != null
-
-                && ba != null
-
-                && Math.max(ab, ba) <= LOCAL_MINUTES;
-    }
-
-    // =====================================================
-    // PHÂN NHÓM ĐỊA ĐIỂM THEO KHU VỰC
-    // =====================================================
-
-    private Map<Long, Integer> areaOf(
-            List<Place> points,
-            Matrix matrix
-    ) {
-
-        List<List<Place>> groups =
-                new ArrayList<>();
-
-        Map<Long, Integer> ids =
-                new HashMap<>();
-
-        for (Place p : points.stream()
-                .sorted(
-                        Comparator.comparing(Place::getPlaceId)
-                )
-                .toList()) {
-
-            if (ids.containsKey(p.getPlaceId())) {
-                continue;
-            }
-
-            int k = 0;
-
-            while (k < groups.size()
-
-                    && !groups.get(k).stream()
-                    .allMatch(q -> near(matrix, p, q))) {
-
-                k++;
-            }
-
-            if (k == groups.size()) {
-                groups.add(new ArrayList<>());
-            }
-
-            groups.get(k).add(p);
-
-            ids.put(
-                    p.getPlaceId(),
-                    k
-            );
-        }
-
-        return ids;
-    }
-
-    // =====================================================
-    // KIỂM TRA DI CHUYỂN LẶP GIỮA CÁC KHU VỰC XA
-    // =====================================================
-
+    // Cùng quy tắc gom khu với lúc tạo lịch.
+    // Chỉ các điểm có giờ mới tạo thành chặng.
     private Map<Long, String> repeatedAreas(
             List<DayRows> trip,
-            List<Place> points,
             Matrix matrix
     ) {
-
-        Map<Long, String> result =
-                new HashMap<>();
-
-        if (trip.size() < 2) {
-            return result;
-        }
-
-        Map<Long, Integer> areas = areaOf(
-                points,
-                matrix
-        );
-
-        Map<AreaPair, Map<Integer, Crossing>> pairs =
+        Map<Integer, List<ItineraryItem>> itemsByDay =
                 new LinkedHashMap<>();
 
-        // Kiểm tra tất cả ngày trong lịch trình
+        Map<Integer, List<TimedPoint>> routes =
+                new LinkedHashMap<>();
 
         for (DayRows day : trip) {
 
-            ItineraryItem previous = null;
+            int number = day.day().getDayNumber();
 
-            for (ItineraryItem item : day.rows()) {
+            var timed = day.rows()
+                    .stream()
+                    .filter(ItineraryEditService::timed)
+                    .toList();
 
-                // Bỏ qua địa điểm chưa có giờ
+            itemsByDay.put(number, timed);
 
-                if (!timed(item)) {
-                    continue;
+            List<TimedPoint> points = new ArrayList<>();
+
+            for (int i = 0; i < timed.size(); i++) {
+
+                ItineraryItem item = timed.get(i);
+
+                Integer minutes = item.getTravelTimeMinutes();
+
+                if (i > 0 && minutes == null) {
+
+                    minutes = matrix.leg(
+                            timed.get(i - 1).getPlace(),
+                            item.getPlace()
+                    ).minutes();
                 }
 
-                if (previous != null) {
-
-                    Place from = previous.getPlace();
-
-                    Place to = item.getPlace();
-
-                    Integer minutes =
-                            item.getTravelTimeMinutes();
-
-                    if (minutes == null) {
-
-                        minutes = matrix.leg(
-                                from,
-                                to
-                        ).minutes();
-                    }
-
-                    int a = areas.get(
-                            from.getPlaceId()
-                    );
-
-                    int b = areas.get(
-                            to.getPlaceId()
-                    );
-
-                    // Chỉ kiểm tra các chặng xa khác khu vực
-
-                    if (minutes != null
-
-                            && minutes > FAR_MINUTES
-
-                            && a != b) {
-
-                        AreaPair pair = new AreaPair(
-                                Math.min(a, b),
-                                Math.max(a, b)
-                        );
-
-                        pairs.computeIfAbsent(
-                                pair,
-                                key -> new LinkedHashMap<>()
-
-                        ).putIfAbsent(
-                                day.day().getDayNumber(),
-
-                                new Crossing(
-                                        previous,
-                                        item
-                                )
-                        );
-                    }
-                }
-
-                previous = item;
-            }
-        }
-
-        // Phát hiện cùng một cặp khu vực
-        // xuất hiện trong ít nhất hai ngày
-
-        for (var dates : pairs.values()) {
-
-            if (dates.size() < 2) {
-                continue;
-            }
-
-            Crossing first = dates.values()
-                    .iterator()
-                    .next();
-
-            String numbers = String.join(
-                    ", ",
-
-                    dates.keySet().stream()
-                            .map(String::valueOf)
-                            .toList()
-            );
-
-            String text =
-                    CROSS
-
-                            + first.from()
-                            .getPlace()
-                            .getName()
-
-                            + " và khu vực "
-
-                            + first.to()
-                            .getPlace()
-                            .getName()
-
-                            + " vào các ngày "
-
-                            + numbers
-
-                            + ". Hãy kiểm tra giờ mở cửa và cân nhắc gom các điểm cùng khu vào một ngày.";
-
-            for (Crossing leg : dates.values()) {
-
-                result.put(
-                        leg.to().getItemId(),
-                        text
+                points.add(
+                        new TimedPoint(
+                                item.getPlace(),
+                                minutes
+                        )
                 );
             }
+
+            routes.put(number, points);
         }
+
+        Map<Long, String> result = new HashMap<>();
+
+        ItinerarySchedulingService
+                .repeatedAreas(routes, matrix)
+                .forEach((day, alerts) ->
+                        alerts.forEach((index, message) ->
+                                result.put(
+                                        itemsByDay.get(day)
+                                                .get(index)
+                                                .getItemId(),
+                                        message
+                                )
+                        )
+                );
 
         return result;
     }
-
-    // =====================================================
-    // CẬP NHẬT CẢNH BÁO VÀ GIỮ GHI CHÚ CÁ NHÂN
-    // =====================================================
 
     private void updateNotes(
             ItineraryItem item,
             List<String> local,
             String repeated
     ) {
-
         String old = Objects.toString(
                 item.getNotes(),
                 ""
         );
 
-        // Hoạt động không thay đổi và không có cảnh báo
-        // liên ngày cần cập nhật
-
         if (local == null
-
                 && repeated == null
-
                 && !old.contains(CROSS)) {
 
             return;
         }
 
-        List<String> personal =
-                new ArrayList<>();
+        List<String> personal = new ArrayList<>();
 
         List<String> alerts = local == null
-
                 ? new ArrayList<>()
-
                 : new ArrayList<>(local);
 
         for (String line : old.lines().toList()) {
-
-            // Giữ lại ghi chú cá nhân
 
             if (!line.startsWith(MARK)) {
 
@@ -1445,16 +989,13 @@ public class ItineraryEditService {
 
             } else if (local == null) {
 
-                // Ngày này không bị chỉnh sửa trực tiếp
-                // Giữ cảnh báo riêng của hoạt động
-
+                // Ngày không sửa trực tiếp vẫn giữ
+                // cảnh báo riêng của từng hoạt động.
                 String previous = line.substring(
                         MARK.length()
                 ).trim();
 
                 int cut = previous.indexOf(CROSS);
-
-                // Xóa cảnh báo liên ngày cũ
 
                 if (cut >= 0) {
 
@@ -1465,16 +1006,12 @@ public class ItineraryEditService {
                 }
 
                 if (!previous.isBlank()) {
-
                     alerts.add(previous);
                 }
             }
         }
 
-        // Thêm cảnh báo liên ngày mới
-
         if (repeated != null) {
-
             alerts.add(repeated);
         }
 
@@ -1482,10 +1019,7 @@ public class ItineraryEditService {
 
             personal.add(
                     0,
-
-                    MARK
-                            + " "
-                            + String.join(" ", alerts)
+                    MARK + " " + String.join(" ", alerts)
             );
         }
 
@@ -1501,36 +1035,29 @@ public class ItineraryEditService {
         );
     }
 
-    // =====================================================
-    // TÍNH CHI PHÍ THAM KHẢO
-    // =====================================================
-
     private BigDecimal referenceCost(
             Place place,
             TravelPlan plan
     ) {
+        String currency = Objects.toString(
+                plan.getCurrency(),
+                "VND"
+        );
 
         PlacePrice fee = prices
                 .findByPlacePlaceIdOrderByPriceIdAsc(
                         place.getPlaceId()
                 )
                 .stream()
-
                 .filter(p ->
                         p.getAmount() != null
-
-                                && Objects.equals(
-                                plan.getCurrency(),
-                                p.getCurrency()
-                        )
+                                && currency.equals(p.getCurrency())
                 )
-
                 .min(
                         Comparator.comparing(
                                 PlacePrice::getAmount
                         )
                 )
-
                 .orElse(null);
 
         if (fee == null) {
@@ -1547,9 +1074,7 @@ public class ItineraryEditService {
                 : plan.getGroupSize();
 
         return type.contains("TICKET")
-
                 || type.contains("MEAL")
-
                 || type.contains("PERSON")
 
                 ? fee.getAmount().multiply(
@@ -1559,12 +1084,7 @@ public class ItineraryEditService {
                 : fee.getAmount();
     }
 
-    // =====================================================
-    // XỬ LÝ NGOẠI LỆ
-    // =====================================================
-
     private ApiException notFound() {
-
         return new ApiException(
                 HttpStatus.NOT_FOUND,
                 "Không tìm thấy lịch trình hoặc hoạt động."
@@ -1572,7 +1092,6 @@ public class ItineraryEditService {
     }
 
     private ApiException invalid(String message) {
-
         return new ApiException(
                 HttpStatus.BAD_REQUEST,
                 message
@@ -1580,7 +1099,6 @@ public class ItineraryEditService {
     }
 
     private ApiException conflict(String message) {
-
         return new ApiException(
                 HttpStatus.CONFLICT,
                 message

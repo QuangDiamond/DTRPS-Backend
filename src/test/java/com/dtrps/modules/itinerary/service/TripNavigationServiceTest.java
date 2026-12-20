@@ -1,408 +1,1321 @@
 package com.dtrps.modules.itinerary.service;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.catchThrowableOfType;
-import static org.mockito.ArgumentMatchers.anyDouble;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.lenient;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-
 import com.dtrps.exception.ApiException;
 import com.dtrps.modules.itinerary.dto.TripNavigationDtos.NextRouteResponse;
-import com.dtrps.modules.itinerary.entity.ActivityProgress;
-import com.dtrps.modules.itinerary.entity.Itinerary;
-import com.dtrps.modules.itinerary.entity.ItineraryDay;
-import com.dtrps.modules.itinerary.entity.ItineraryItem;
-import com.dtrps.modules.itinerary.entity.TravelPlan;
-import com.dtrps.modules.itinerary.entity.TripDayProgress;
-import com.dtrps.modules.itinerary.entity.TripProgress;
-import com.dtrps.modules.itinerary.repository.ActivityProgressRepository;
-import com.dtrps.modules.itinerary.repository.ItineraryDayRepository;
-import com.dtrps.modules.itinerary.repository.ItineraryItemRepository;
-import com.dtrps.modules.itinerary.repository.ItineraryRepository;
-import com.dtrps.modules.itinerary.repository.TravelPlanRepository;
-import com.dtrps.modules.itinerary.repository.TripDayProgressRepository;
-import com.dtrps.modules.itinerary.repository.TripProgressRepository;
+import com.dtrps.modules.itinerary.dto.TripProgressDtos.UpdateActivityRequest;
+import com.dtrps.modules.itinerary.entity.*;
+import com.dtrps.modules.itinerary.repository.*;
 import com.dtrps.modules.maps.dto.RouteResponse;
 import com.dtrps.modules.maps.dto.RouteStep;
 import com.dtrps.modules.maps.service.MapService;
 import com.dtrps.modules.poi.entity.Place;
-import java.util.List;
-import java.util.Optional;
+import com.dtrps.modules.user.entity.User;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.function.Executable;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 
-/** Unit test TripNavigationService.getNextRoute — sheet Itinerary, UTC051–UTC072. */
+import java.time.*;
+import java.util.*;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.*;
+import static org.springframework.http.HttpStatus.*;
+
 @ExtendWith(MockitoExtension.class)
 class TripNavigationServiceTest {
-  private static final long USER = 10L;
-  private static final long PLAN = 100L;
-  private static final long ITINERARY = 7L;
-  private static final long DAY = 70L;
-  private static final long PROGRESS = 5L;
+    private static final long USER = 10L, PLAN = 100L, ITINERARY = 7L;
+    private static final long DAY = 70L, PROGRESS = 5L;
+    private static final double LAT = 16.0544, LNG = 108.2022;
 
-  /** Địa điểm tiếp theo: Cầu Rồng, Đà Nẵng. */
-  private static final double STOP_LAT = 16.0544;
+    @Mock TravelPlanRepository plans;
+    @Mock ItineraryRepository itineraries;
+    @Mock ItineraryDayRepository days;
+    @Mock ItineraryItemRepository items;
+    @Mock TripProgressRepository trips;
+    @Mock TripDayProgressRepository dayProgress;
+    @Mock ActivityProgressRepository activities;
+    @Mock MapService maps;
+    @Mock TripReminderService reminders;
 
-  private static final double STOP_LNG = 108.2022;
+    private TripNavigationService navigation;
+    private TripProgressService progress;
 
-  /** 1 độ vĩ ≈ 111.195 m, dùng để đặt GPS cách điểm đến một khoảng cho trước. */
-  private static final double METERS_PER_DEGREE = 111_195.0;
+    private final TravelPlan plan = new TravelPlan();
+    private final Itinerary itinerary = new Itinerary();
 
-  @Mock private TravelPlanRepository planRepository;
-  @Mock private ItineraryRepository itineraryRepository;
-  @Mock private ItineraryDayRepository dayRepository;
-  @Mock private ItineraryItemRepository itemRepository;
-  @Mock private TripProgressRepository tripProgressRepository;
-  @Mock private TripDayProgressRepository dayProgressRepository;
-  @Mock private ActivityProgressRepository activityProgressRepository;
-  @Mock private MapService mapService;
+    private TripProgress trip = new TripProgress();
 
-  private TripNavigationService service;
-  private ItineraryItem item1;
-  private ItineraryItem item2;
-  private final RouteResponse goongRoute =
-      new RouteResponse(
-          3000,
-          600,
-          "3 km",
-          "10 phút",
-          "poly",
-          List.of(
-              new RouteStep(
-                  "Rẽ phải", "turn-right", 300, 60, "300 m", 16.05, 108.2, 16.051, 108.201)));
+    private final TripDayProgress state = new TripDayProgress();
 
-  @BeforeEach
-  void setUp() {
-    service =
-        new TripNavigationService(
-            planRepository,
-            itineraryRepository,
-            dayRepository,
-            itemRepository,
-            tripProgressRepository,
-            dayProgressRepository,
-            activityProgressRepository,
-            mapService);
-    happyPath();
-  }
+    private final List<ItineraryDay> schedule = new ArrayList<>();
+    private final List<ItineraryItem> stops = new ArrayList<>();
+    private final List<ActivityProgress> records = new ArrayList<>();
 
-  /** Chuyến đi đang diễn ra, ngày 1 đã bắt đầu, 2 điểm đều PENDING, Goong trả tuyến 3 km. */
-  private void happyPath() {
-    TravelPlan plan = new TravelPlan();
-    plan.setPlanId(PLAN);
-    plan.setStatus("IN_PROGRESS");
-    Itinerary itinerary = new Itinerary();
-    itinerary.setItineraryId(ITINERARY);
-    itinerary.setPlan(plan);
-    ItineraryDay day = new ItineraryDay();
-    day.setDayId(DAY);
-    day.setDayNumber(1);
-    day.setItinerary(itinerary);
-    TripProgress progress = new TripProgress();
-    progress.setProgressId(PROGRESS);
-    progress.setStatus("IN_PROGRESS");
-    TripDayProgress dayProgress = new TripDayProgress();
-    dayProgress.setStatus("IN_PROGRESS");
+    private final Map<Long, TripDayProgress> states = new LinkedHashMap<>();
 
-    item1 = item(501L, 1, STOP_LAT, STOP_LNG);
-    item2 = item(502L, 2, 16.0600, 108.2100);
-    item1.setDay(day);
-    item2.setDay(day);
+    private ItineraryDay day;
+    private ItineraryItem first, second;
 
-    lenient()
-        .when(planRepository.findByPlanIdAndUserUserId(PLAN, USER))
-        .thenReturn(Optional.of(plan));
-    lenient()
-        .when(
-            itineraryRepository.findFirstByPlanPlanIdAndStatusOrderByVersionNumberDesc(
-                PLAN, "ACTIVE"))
-        .thenReturn(Optional.of(itinerary));
-    lenient()
-        .when(dayRepository.findByItineraryItineraryIdOrderByDayNumberAsc(ITINERARY))
-        .thenReturn(List.of(day));
-    lenient()
-        .when(tripProgressRepository.findByItineraryItineraryId(ITINERARY))
-        .thenReturn(Optional.of(progress));
-    lenient()
-        .when(dayProgressRepository.findByProgressProgressIdAndDayDayId(PROGRESS, DAY))
-        .thenReturn(Optional.of(dayProgress));
-    lenient().when(itemRepository.findOrderedByDayId(DAY)).thenReturn(List.of(item1, item2));
-    lenient()
-        .when(activityProgressRepository.findOrderedByProgressIdAndDayId(PROGRESS, DAY))
-        .thenReturn(List.of());
-    lenient()
-        .when(
-            mapService.directions(anyDouble(), anyDouble(), anyDouble(), anyDouble(), anyString()))
-        .thenReturn(goongRoute);
-  }
+    @BeforeEach
+    void setUp() {
+        navigation = new TripNavigationService(
+                plans,
+                itineraries,
+                days,
+                items,
+                trips,
+                dayProgress,
+                activities,
+                maps
+        );
 
-  private static ItineraryItem item(long id, int order, Double lat, Double lng) {
-    Place place = new Place();
-    place.setPlaceId(id + 1000);
-    place.setName("Điểm " + order);
-    place.setAddress("Địa chỉ " + order);
-    place.setLatitude(lat);
-    place.setLongitude(lng);
-    ItineraryItem item = new ItineraryItem();
-    item.setItemId(id);
-    item.setItemOrder(order);
-    item.setPlace(place);
-    return item;
-  }
+        progress = new TripProgressService(
+                plans,
+                itineraries,
+                days,
+                items,
+                trips,
+                dayProgress,
+                activities
+        );
 
-  private static ActivityProgress progressOf(ItineraryItem item, String status) {
-    ActivityProgress progress = new ActivityProgress();
-    progress.setItem(item);
-    progress.setStatus(status);
-    return progress;
-  }
+        progress.setTripReminderService(reminders);
 
-  /** GPS cách điểm đến (item 1) đúng khoảng {@code meters} về phía bắc. */
-  private NextRouteResponse routeFromMetersAway(double meters, Double accuracy) {
-    return service.getNextRoute(
-        USER, PLAN, 1, STOP_LAT + meters / METERS_PER_DEGREE, STOP_LNG, accuracy, "car");
-  }
+        User owner = new User();
+        owner.setUserId(USER);
 
-  private ApiException error(double lat, double lng, Integer day, String vehicle) {
-    return catchThrowableOfType(
-        () -> service.getNextRoute(USER, PLAN, day, lat, lng, 15.0, vehicle), ApiException.class);
-  }
+        plan.setUser(owner);
+        plan.setPlanId(PLAN);
+        plan.setStatus("IN_PROGRESS");
+        plan.setStartDate(LocalDate.of(2026, 12, 1));
+        plan.setEndDate(plan.getStartDate());
 
-  // ---- Normal ----
+        itinerary.setItineraryId(ITINERARY);
+        itinerary.setPlan(plan);
+        itinerary.setStatus("ACTIVE");
 
-  @Test
-  @DisplayName(
-      "UTC051 GPS hợp lệ, điểm cách 3 km → tuyến có steps, arrived=false, lowAccuracy=false")
-  void returnsRouteWithSteps() {
-    NextRouteResponse response = service.getNextRoute(USER, PLAN, 1, 16.03, 108.2, 15.0, "car");
+        day = addDay(1);
 
-    assertThat(response.itemId()).isEqualTo(501L);
-    assertThat(response.route().distanceMeters()).isEqualTo(3000);
-    assertThat(response.route().steps()).hasSize(1);
-    assertThat(response.arrived()).isFalse();
-    assertThat(response.lowAccuracy()).isFalse();
-  }
+        trip.setProgressId(PROGRESS);
+        trip.setItinerary(itinerary);
+        trip.setStatus("IN_PROGRESS");
 
-  @Test
-  @DisplayName("UTC052 Điểm 1 đã hoàn thành → chỉ đường tới điểm PENDING đầu tiên là điểm 2")
-  void skipsHandledStops() {
-    lenient()
-        .when(activityProgressRepository.findOrderedByProgressIdAndDayId(PROGRESS, DAY))
-        .thenReturn(List.of(progressOf(item1, "COMPLETED")));
+        state.setProgress(trip);
+        state.setDay(day);
+        state.setStatus("IN_PROGRESS");
 
-    NextRouteResponse response = service.getNextRoute(USER, PLAN, 1, 16.03, 108.2, 15.0, "car");
+        states.put(DAY, state);
 
-    assertThat(response.itemId()).isEqualTo(502L);
-    assertThat(response.itemOrder()).isEqualTo(2);
-  }
+        first = item(day, 501L, 1, LAT, LNG);
+        second = item(day, 502L, 2, 16.0600, 108.2100);
 
-  @Test
-  @DisplayName("UTC053 vehicle=bike → gọi Goong với bike và trả vehicle=bike")
-  void passesVehicleToGoong() {
-    NextRouteResponse response = service.getNextRoute(USER, PLAN, 1, 16.03, 108.2, 15.0, "bike");
+        stops.addAll(List.of(first, second));
 
-    assertThat(response.vehicle()).isEqualTo("bike");
-    verify(mapService).directions(anyDouble(), anyDouble(), anyDouble(), anyDouble(), eq("bike"));
-  }
+        mockRepositories();
 
-  // ---- Boundary ----
+        var step = new RouteStep(
+                "Rẽ phải",
+                "turn-right",
+                300,
+                60,
+                "300 m",
+                16.05,
+                108.2,
+                16.051,
+                108.201
+        );
 
-  @Test
-  @DisplayName("UTC054 vehicle null hoặc rỗng → mặc định car")
-  void defaultVehicleIsCar() {
-    assertThat(service.getNextRoute(USER, PLAN, 1, 16.03, 108.2, 15.0, null).vehicle())
-        .isEqualTo("car");
-    assertThat(service.getNextRoute(USER, PLAN, 1, 16.03, 108.2, 15.0, "  ").vehicle())
-        .isEqualTo("car");
-  }
+        var route = new RouteResponse(
+                3000,
+                600,
+                "3 km",
+                "10 phút",
+                "poly",
+                List.of(step)
+        );
 
-  @Test
-  @DisplayName("UTC055 Cách 30 m, accuracy null → đã đến nơi, không gọi Goong, thời gian 0")
-  void arrivedDoesNotCallGoong() {
-    NextRouteResponse response = routeFromMetersAway(30, null);
+        lenient().when(
+                maps.directions(
+                        anyDouble(),
+                        anyDouble(),
+                        anyDouble(),
+                        anyDouble(),
+                        anyString()
+                )
+        ).thenReturn(route);
+    }
 
-    assertThat(response.arrived()).isTrue();
-    assertThat(response.route().durationSeconds()).isZero();
-    assertThat(response.route().polyline()).isEmpty();
-    assertThat(response.route().steps()).isEmpty();
-    verify(mapService, never())
-        .directions(anyDouble(), anyDouble(), anyDouble(), anyDouble(), anyString());
-  }
+    // Hai service cùng đọc và ghi trên một bộ dữ liệu cho mỗi test.
+    private void mockRepositories() {
+        lenient()
+                .when(plans.findByPlanIdAndUserUserId(PLAN, USER))
+                .thenReturn(Optional.of(plan));
 
-  @Test
-  @DisplayName("UTC056 Cách 49 m, accuracy 10 → đến nơi (bán kính tối thiểu 50 m)")
-  void arrivedWithinMinimumRadius() {
-    assertThat(routeFromMetersAway(49, 10.0).arrived()).isTrue();
-    assertThat(routeFromMetersAway(52, 10.0).arrived()).isFalse();
-  }
+        lenient()
+                .when(plans.lockById(PLAN))
+                .thenReturn(Optional.of(plan));
 
-  @Test
-  @DisplayName("UTC057 Cách 120 m, accuracy 150 → chưa đến (bán kính bị kẹp ở 100 m)")
-  void arrivalRadiusIsCapped() {
-    NextRouteResponse response = routeFromMetersAway(120, 150.0);
+        lenient()
+                .when(itineraries
+                        .findFirstByPlanPlanIdAndStatusOrderByVersionNumberDesc(
+                                PLAN,
+                                "ACTIVE"
+                        ))
+                .thenReturn(Optional.of(itinerary));
 
-    assertThat(response.arrived()).isFalse();
-    verify(mapService).directions(anyDouble(), anyDouble(), anyDouble(), anyDouble(), anyString());
-  }
+        lenient()
+                .when(days
+                        .findByItineraryItineraryIdOrderByDayNumberAsc(
+                                ITINERARY
+                        ))
+                .thenReturn(schedule);
 
-  @Test
-  @DisplayName("UTC058 Cách 79 m, accuracy 80 → đến nơi (bán kính theo sai số GPS)")
-  void arrivalRadiusFollowsAccuracy() {
-    assertThat(routeFromMetersAway(79, 80.0).arrived()).isTrue();
-  }
+        lenient()
+                .when(items.findOrderedByDayId(anyLong()))
+                .thenAnswer(c -> stops.stream()
+                        .filter(i -> i.getDay()
+                                .getDayId()
+                                .equals(c.getArgument(0)))
+                        .toList());
 
-  @Test
-  @DisplayName("UTC059 accuracy 250 → lowAccuracy=true")
-  void lowAccuracyAboveThreshold() {
-    assertThat(routeFromMetersAway(3000, 250.0).lowAccuracy()).isTrue();
-  }
+        lenient()
+                .when(items.findById(anyLong()))
+                .thenAnswer(c -> stops.stream()
+                        .filter(i -> i.getItemId()
+                                .equals(c.getArgument(0)))
+                        .findFirst());
 
-  @Test
-  @DisplayName("UTC060 accuracy 200 → lowAccuracy=false (ngưỡng là lớn hơn 200 m)")
-  void lowAccuracyAtThreshold() {
-    assertThat(routeFromMetersAway(3000, 200.0).lowAccuracy()).isFalse();
-  }
+        lenient()
+                .when(trips.findByItineraryItineraryId(ITINERARY))
+                .thenAnswer(c -> Optional.ofNullable(trip));
 
-  // ---- Abnormal ----
+        lenient()
+                .when(trips.lockByItineraryId(ITINERARY))
+                .thenAnswer(c -> Optional.ofNullable(trip));
 
-  @Test
-  @DisplayName("UTC061 lat=91 → 400")
-  void invalidLatitude() {
-    ApiException e = error(91, 108.2, 1, "car");
+        lenient()
+                .when(trips.saveAndFlush(any(TripProgress.class)))
+                .thenAnswer(c -> {
+                    trip = c.getArgument(0);
+                    trip.setProgressId(PROGRESS);
+                    return trip;
+                });
 
-    assertThat(e.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
-    assertThat(e.getMessage()).isEqualTo("GPS hiện tại không có tọa độ hợp lệ");
-  }
+        lenient()
+                .when(dayProgress
+                        .findByProgressProgressIdAndDayDayId(
+                                eq(PROGRESS),
+                                anyLong()
+                        ))
+                .thenAnswer(c ->
+                        Optional.ofNullable(states.get(c.getArgument(1)))
+                );
 
-  @Test
-  @DisplayName("UTC062 lng=-181 → 400")
-  void invalidLongitude() {
-    ApiException e = error(16.05, -181, 1, "car");
+        lenient()
+                .when(dayProgress
+                        .lockByProgressIdAndDayId(
+                                eq(PROGRESS),
+                                anyLong()
+                        ))
+                .thenAnswer(c ->
+                        Optional.ofNullable(states.get(c.getArgument(1)))
+                );
 
-    assertThat(e.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
-    assertThat(e.getMessage()).isEqualTo("GPS hiện tại không có tọa độ hợp lệ");
-  }
+        lenient()
+                .when(dayProgress
+                        .findByProgressProgressIdOrderByDayDayNumberAsc(
+                                PROGRESS
+                        ))
+                .thenAnswer(c -> List.copyOf(states.values()));
 
-  @Test
-  @DisplayName("UTC063 vehicle=plane → 400")
-  void unknownVehicle() {
-    ApiException e = error(16.03, 108.2, 1, "plane");
+        lenient()
+                .when(dayProgress.saveAndFlush(any(TripDayProgress.class)))
+                .thenAnswer(c -> {
+                    TripDayProgress saved = c.getArgument(0);
 
-    assertThat(e.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
-    assertThat(e.getMessage()).isEqualTo("Phương tiện phải là car, bike, taxi, truck hoặc hd");
-  }
+                    states.put(
+                            saved.getDay().getDayId(),
+                            saved
+                    );
 
-  @Test
-  @DisplayName("UTC064 dayNumber=0 → 400")
-  void invalidDayNumber() {
-    ApiException e = error(16.03, 108.2, 0, "car");
+                    return saved;
+                });
 
-    assertThat(e.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
-    assertThat(e.getMessage()).isEqualTo("Số ngày không hợp lệ");
-  }
+        lenient()
+                .when(activities.findOrderedByProgressId(PROGRESS))
+                .thenReturn(records);
 
-  @Test
-  @DisplayName("UTC065 dayNumber=9 không có trong lịch trình → 404")
-  void dayNotInItinerary() {
-    ApiException e = error(16.03, 108.2, 9, "car");
+        lenient()
+                .when(activities.findOrderedByProgressIdAndDayId(
+                        eq(PROGRESS),
+                        anyLong()
+                ))
+                .thenAnswer(c -> records.stream()
+                        .filter(a -> a.getItem()
+                                .getDay()
+                                .getDayId()
+                                .equals(c.getArgument(1)))
+                        .toList());
 
-    assertThat(e.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
-    assertThat(e.getMessage()).isEqualTo("Không tìm thấy ngày trong lịch trình");
-  }
+        lenient()
+                .when(activities.lockByProgressIdAndItemId(
+                        eq(PROGRESS),
+                        anyLong()
+                ))
+                .thenAnswer(c -> records.stream()
+                        .filter(a -> a.getItem()
+                                .getItemId()
+                                .equals(c.getArgument(1)))
+                        .findFirst());
 
-  @Test
-  @DisplayName("UTC066 Kế hoạch của người khác → 404")
-  void planOfAnotherUser() {
-    ApiException e =
-        catchThrowableOfType(
-            () -> service.getNextRoute(USER, 101L, 1, 16.03, 108.2, 15.0, "car"),
-            ApiException.class);
+        lenient()
+                .when(activities.saveAndFlush(any(ActivityProgress.class)))
+                .thenAnswer(c -> {
+                    ActivityProgress saved = c.getArgument(0);
 
-    assertThat(e.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
-    assertThat(e.getMessage()).isEqualTo("Không tìm thấy kế hoạch du lịch");
-  }
+                    if (!records.contains(saved)) {
+                        records.add(saved);
+                    }
 
-  @Test
-  @DisplayName("UTC067 Kế hoạch không ở trạng thái IN_PROGRESS → 409")
-  void planNotInProgress() {
-    TravelPlan plan = new TravelPlan();
-    plan.setPlanId(PLAN);
-    plan.setStatus("PLANNED");
-    lenient()
-        .when(planRepository.findByPlanIdAndUserUserId(PLAN, USER))
-        .thenReturn(Optional.of(plan));
+                    return saved;
+                });
+    }
 
-    ApiException e = error(16.03, 108.2, 1, "car");
+    private ItineraryDay addDay(int number) {
+        var d = new ItineraryDay();
 
-    assertThat(e.getStatus()).isEqualTo(HttpStatus.CONFLICT);
-    assertThat(e.getMessage()).isEqualTo("Chuyến đi chưa bắt đầu hoặc không còn đang diễn ra");
-  }
+        d.setDayId(DAY + number - 1);
+        d.setDayNumber(number);
+        d.setItinerary(itinerary);
 
-  @Test
-  @DisplayName("UTC068 Ngày chưa bắt đầu → 409")
-  void dayNotStarted() {
-    lenient()
-        .when(dayProgressRepository.findByProgressProgressIdAndDayDayId(PROGRESS, DAY))
-        .thenReturn(Optional.empty());
+        schedule.add(d);
 
-    ApiException e = error(16.03, 108.2, 1, "car");
+        plan.setEndDate(
+                plan.getStartDate().plusDays(number - 1L)
+        );
 
-    assertThat(e.getStatus()).isEqualTo(HttpStatus.CONFLICT);
-    assertThat(e.getMessage()).isEqualTo("Bạn chưa bắt đầu ngày này");
-  }
+        return d;
+    }
 
-  @Test
-  @DisplayName("UTC069 Mọi điểm đã hoàn thành hoặc bỏ qua → 409")
-  void allStopsHandled() {
-    lenient()
-        .when(activityProgressRepository.findOrderedByProgressIdAndDayId(PROGRESS, DAY))
-        .thenReturn(List.of(progressOf(item1, "COMPLETED"), progressOf(item2, "SKIPPED")));
+    private ItineraryItem item(
+            ItineraryDay d,
+            long id,
+            int order,
+            double lat,
+            double lng) {
 
-    ApiException e = error(16.03, 108.2, 1, "car");
+        var place = new Place();
 
-    assertThat(e.getStatus()).isEqualTo(HttpStatus.CONFLICT);
-    assertThat(e.getMessage()).isEqualTo("Đã xử lý tất cả địa điểm; hãy hoàn thành ngày tham quan");
-  }
+        place.setPlaceId(id + 1000);
+        place.setName("Điểm " + order);
+        place.setAddress("Địa chỉ " + order);
+        place.setLatitude(lat);
+        place.setLongitude(lng);
 
-  @Test
-  @DisplayName("UTC070 Ngày không có địa điểm → 409")
-  void dayWithoutItems() {
-    lenient().when(itemRepository.findOrderedByDayId(DAY)).thenReturn(List.of());
+        var i = new ItineraryItem();
 
-    ApiException e = error(16.03, 108.2, 1, "car");
+        i.setItemId(id);
+        i.setDay(d);
+        i.setPlace(place);
+        i.setItemOrder(order);
+        i.setStatus("PLANNED");
 
-    assertThat(e.getStatus()).isEqualTo(HttpStatus.CONFLICT);
-    assertThat(e.getMessage())
-        .isEqualTo("Ngày này không có địa điểm để chỉ đường; bạn có thể hoàn thành ngày");
-  }
+        i.setStartTime(LocalTime.of(8 + order, 0));
+        i.setEndTime(i.getStartTime().plusHours(1));
 
-  @Test
-  @DisplayName("UTC071 Điểm tiếp theo chưa có tọa độ → 422")
-  void stopWithoutCoordinates() {
-    item1.getPlace().setLatitude(null);
+        return i;
+    }
 
-    ApiException e = error(16.03, 108.2, 1, "car");
+    private void clearTimes(ItineraryItem i) {
+        i.setStartTime(null);
+        i.setEndTime(null);
+    }
 
-    assertThat(e.getStatus()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
-    assertThat(e.getMessage()).isEqualTo("Địa điểm tiếp theo chưa có tọa độ hợp lệ để chỉ đường");
-  }
+    private ActivityProgress recordFor(
+            ItineraryItem i,
+            String status) {
 
-  @Test
-  @DisplayName("UTC072 GPS ở New York, cách điểm đến hơn 2.500 km → 422, không gọi Goong")
-  void gpsFarFromDestination() {
-    ApiException e = error(40.7, -74.0, 1, "car");
+        var a = new ActivityProgress();
 
-    assertThat(e.getStatus()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
-    assertThat(e.getMessage()).contains("cách địa điểm khoảng").contains("km");
-    verify(mapService, never())
-        .directions(anyDouble(), anyDouble(), anyDouble(), anyDouble(), anyString());
-  }
+        a.setItem(i);
+        a.setProgress(trip);
+        a.setStatus(status);
+
+        records.add(a);
+
+        return a;
+    }
+
+    private NextRouteResponse route(
+            int number,
+            String vehicle) {
+
+        return navigation.getNextRoute(
+                USER,
+                PLAN,
+                number,
+                16.03,
+                108.2,
+                15.0,
+                vehicle
+        );
+    }
+
+    private NextRouteResponse next() {
+        return route(1, "car");
+    }
+
+    private NextRouteResponse fromMeters(
+            double meters,
+            Double accuracy) {
+
+        return navigation.getNextRoute(
+                USER,
+                PLAN,
+                1,
+                LAT + meters / 111_195.0,
+                LNG,
+                accuracy,
+                "car"
+        );
+    }
+
+    private void update(
+            int number,
+            long id,
+            String status) {
+
+        progress.updateActivity(
+                USER,
+                PLAN,
+                number,
+                id,
+                new UpdateActivityRequest(
+                        status,
+                        "  Ghi chú  "
+                )
+        );
+    }
+
+    private String rejected(
+            HttpStatus expected,
+            Executable action) {
+
+        var ex = assertThrows(ApiException.class, action);
+
+        assertThat(ex.getStatus()).isEqualTo(expected);
+
+        return ex.getMessage();
+    }
+
+    // =========================================================
+    // CÁC CA KIỂM THỬ GỐC UTC051 ĐẾN UTC072
+    // =========================================================
+
+    @Test
+    @DisplayName("UTC051 GPS hợp lệ trả tuyến có chỉ dẫn")
+    void returnsRouteWithSteps() {
+        var r = next();
+
+        assertThat(r.itemId()).isEqualTo(501L);
+        assertThat(r.route().distanceMeters()).isEqualTo(3000);
+        assertThat(r.route().steps()).hasSize(1);
+        assertThat(r.arrived()).isFalse();
+        assertThat(r.lowAccuracy()).isFalse();
+
+        verify(maps).directions(
+                16.03,
+                108.2,
+                LAT,
+                LNG,
+                "car"
+        );
+    }
+
+    @Test
+    @DisplayName("UTC052 Đã đến điểm 1 thì dẫn tới điểm 2")
+    void skipsHandledStops() {
+        recordFor(first, "COMPLETED");
+
+        var r = next();
+
+        assertThat(r.itemId()).isEqualTo(502L);
+        assertThat(r.itemOrder()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("UTC053 Truyền đúng phương tiện bike")
+    void passesVehicleToGoong() {
+        assertThat(route(1, "bike").vehicle())
+                .isEqualTo("bike");
+
+        verify(maps).directions(
+                16.03,
+                108.2,
+                LAT,
+                LNG,
+                "bike"
+        );
+    }
+
+    @Test
+    @DisplayName("UTC054 Thiếu phương tiện thì dùng car")
+    void defaultVehicleIsCar() {
+        assertThat(route(1, null).vehicle())
+                .isEqualTo("car");
+
+        assertThat(route(1, "  ").vehicle())
+                .isEqualTo("car");
+    }
+
+    @Test
+    @DisplayName("UTC055 Cách 30 m, GPS chỉ gợi ý đã đến")
+    void arrivedDoesNotCallGoong() {
+        var r = fromMeters(30, null);
+
+        assertThat(r.arrived()).isTrue();
+        assertThat(r.route().durationSeconds()).isZero();
+        assertThat(r.route().polyline()).isEmpty();
+        assertThat(r.route().steps()).isEmpty();
+        assertThat(records).isEmpty();
+
+        verifyNoInteractions(maps);
+
+        verify(activities, never())
+                .saveAndFlush(any(ActivityProgress.class));
+    }
+
+    @Test
+    @DisplayName("UTC056 Bán kính tối thiểu 50 m")
+    void arrivedWithinMinimumRadius() {
+        assertThat(fromMeters(49, 10.0).arrived())
+                .isTrue();
+
+        assertThat(fromMeters(52, 10.0).arrived())
+                .isFalse();
+    }
+
+    @Test
+    @DisplayName("UTC057 Bán kính tối đa 100 m")
+    void arrivalRadiusIsCapped() {
+        assertThat(fromMeters(120, 150.0).arrived())
+                .isFalse();
+
+        verify(maps).directions(
+                anyDouble(),
+                anyDouble(),
+                anyDouble(),
+                anyDouble(),
+                anyString()
+        );
+    }
+
+    @Test
+    @DisplayName("UTC058 Cách 79 m với sai số GPS 80 m")
+    void arrivalRadiusFollowsAccuracy() {
+        assertThat(fromMeters(79, 80.0).arrived())
+                .isTrue();
+    }
+
+    @Test
+    @DisplayName("UTC059 Sai số 250 m thì cảnh báo")
+    void lowAccuracyAboveThreshold() {
+        assertThat(fromMeters(3000, 250.0).lowAccuracy())
+                .isTrue();
+    }
+
+    @Test
+    @DisplayName("UTC060 Sai số đúng 200 m chưa cảnh báo")
+    void lowAccuracyAtThreshold() {
+        assertThat(fromMeters(3000, 200.0).lowAccuracy())
+                .isFalse();
+    }
+
+    @Test
+    @DisplayName("UTC061 Vĩ độ vượt giới hạn")
+    void invalidLatitude() {
+        assertThat(rejected(
+                BAD_REQUEST,
+                () -> navigation.getNextRoute(
+                        USER,
+                        PLAN,
+                        1,
+                        91,
+                        108.2,
+                        15.0,
+                        "car"
+                )
+        )).isEqualTo("GPS hiện tại không có tọa độ hợp lệ");
+    }
+
+    @Test
+    @DisplayName("UTC062 Kinh độ vượt giới hạn")
+    void invalidLongitude() {
+        assertThat(rejected(
+                BAD_REQUEST,
+                () -> navigation.getNextRoute(
+                        USER,
+                        PLAN,
+                        1,
+                        16.05,
+                        -181,
+                        15.0,
+                        "car"
+                )
+        )).isEqualTo("GPS hiện tại không có tọa độ hợp lệ");
+    }
+
+    @Test
+    @DisplayName("UTC063 Phương tiện không được hỗ trợ")
+    void unknownVehicle() {
+        assertThat(rejected(
+                BAD_REQUEST,
+                () -> route(1, "plane")
+        )).isEqualTo(
+                "Phương tiện phải là car, bike, taxi, truck hoặc hd"
+        );
+    }
+
+    @Test
+    @DisplayName("UTC064 Số ngày bằng 0")
+    void invalidDayNumber() {
+        assertThat(rejected(
+                BAD_REQUEST,
+                () -> route(0, "car")
+        )).isEqualTo("Số ngày không hợp lệ");
+    }
+
+    @Test
+    @DisplayName("UTC065 Không có ngày 9 trong lịch")
+    void dayNotInItinerary() {
+        assertThat(rejected(
+                NOT_FOUND,
+                () -> route(9, "car")
+        )).isEqualTo("Không tìm thấy ngày trong lịch trình");
+    }
+
+    @Test
+    @DisplayName("UTC066 Kế hoạch của người khác")
+    void planOfAnotherUser() {
+        assertThat(rejected(
+                NOT_FOUND,
+                () -> navigation.getNextRoute(
+                        USER,
+                        101L,
+                        1,
+                        16.03,
+                        108.2,
+                        15.0,
+                        "car"
+                )
+        )).isEqualTo("Không tìm thấy kế hoạch du lịch");
+    }
+
+    @Test
+    @DisplayName("UTC067 Kế hoạch chưa diễn ra")
+    void planNotInProgress() {
+        plan.setStatus("PLANNED");
+
+        assertThat(rejected(CONFLICT, this::next))
+                .isEqualTo(
+                        "Chuyến đi chưa bắt đầu hoặc không còn đang diễn ra"
+                );
+    }
+
+    @Test
+    @DisplayName("UTC068 Ngày chưa bắt đầu")
+    void dayNotStarted() {
+        states.clear();
+
+        assertThat(rejected(CONFLICT, this::next))
+                .isEqualTo("Bạn chưa bắt đầu ngày này");
+    }
+
+    @Test
+    @DisplayName("UTC069 Đã xử lý mọi điểm")
+    void allStopsHandled() {
+        recordFor(first, "COMPLETED");
+        recordFor(second, "SKIPPED");
+
+        assertThat(rejected(CONFLICT, this::next))
+                .isEqualTo(
+                        "Đã xử lý tất cả địa điểm; hãy hoàn thành ngày tham quan"
+                );
+
+        verifyNoInteractions(maps);
+    }
+
+    @Test
+    @DisplayName("UTC070 Ngày rỗng không có tuyến")
+    void dayWithoutItems() {
+        stops.clear();
+
+        assertThat(rejected(CONFLICT, this::next))
+                .isEqualTo(
+                        "Ngày này không có địa điểm để chỉ đường; bạn có thể hoàn thành ngày"
+                );
+
+        verifyNoInteractions(maps);
+    }
+
+    @Test
+    @DisplayName("UTC071 Điểm tiếp theo thiếu tọa độ")
+    void stopWithoutCoordinates() {
+        first.getPlace().setLatitude(null);
+
+        assertThat(rejected(UNPROCESSABLE_ENTITY, this::next))
+                .isEqualTo(
+                        "Địa điểm tiếp theo chưa có tọa độ hợp lệ để chỉ đường"
+                );
+
+        verifyNoInteractions(maps);
+    }
+
+    @Test
+    @DisplayName("UTC072 GPS cách điểm đến hơn 2.500 km")
+    void gpsFarFromDestination() {
+        assertThat(rejected(
+                UNPROCESSABLE_ENTITY,
+                () -> navigation.getNextRoute(
+                        USER,
+                        PLAN,
+                        1,
+                        40.7,
+                        -74.0,
+                        15.0,
+                        "car"
+                )
+        )).contains("cách địa điểm khoảng")
+                .contains("km");
+
+        verifyNoInteractions(maps);
+    }
+
+    // =========================================================
+    // KIỂM TRA LỰA CHỌN ĐỊA ĐIỂM THEO LỊCH ĐÃ XẾP
+    // =========================================================
+
+    @Test
+    void unscheduledWithoutCoordinatesIsNotADestination() {
+        clearTimes(first);
+
+        first.getPlace().setLatitude(null);
+
+        var r = next();
+
+        assertThat(r.itemId()).isEqualTo(502L);
+        assertThat(r.itemOrder()).isEqualTo(2);
+
+        verify(maps).directions(
+                16.03,
+                108.2,
+                16.0600,
+                108.2100,
+                "car"
+        );
+
+        assertThat(first.getStatus()).isEqualTo("PLANNED");
+        assertThat(first.getStartTime()).isNull();
+    }
+
+    @Test
+    void dayWithOnlyUnscheduledStopsDoesNotRoute() {
+        clearTimes(first);
+        clearTimes(second);
+
+        assertThat(rejected(CONFLICT, this::next))
+                .contains("đã xếp giờ");
+
+        verifyNoInteractions(maps);
+    }
+
+    @Test
+    void remainingUnscheduledStopDoesNotTriggerDirections() {
+        clearTimes(second);
+
+        second.getPlace().setLongitude(null);
+
+        recordFor(first, "COMPLETED");
+
+        rejected(
+                CONFLICT,
+                () -> route(1, "bike")
+        );
+
+        verifyNoInteractions(maps);
+    }
+
+    @Test
+    void invalidTimeIntervalsAreIgnored() {
+        first.setEndTime(null);
+
+        assertThat(next().itemId()).isEqualTo(502L);
+
+        first.setEndTime(first.getStartTime());
+
+        assertThat(next().itemId()).isEqualTo(502L);
+
+        first.setEndTime(
+                first.getStartTime().minusMinutes(1)
+        );
+
+        assertThat(next().itemId()).isEqualTo(502L);
+
+        first.setStartTime(null);
+
+        assertThat(next().itemId()).isEqualTo(502L);
+    }
+
+    @Test
+    void inactiveItemsAreNotReactivatedByPendingProgress() {
+        recordFor(first, "PENDING");
+
+        for (String status : List.of(
+                "CANCELLED",
+                "SKIPPED",
+                "COMPLETED"
+        )) {
+            first.setStatus(status);
+
+            assertThat(next().itemId())
+                    .isEqualTo(502L);
+        }
+    }
+
+    @Test
+    void cancelledDayHasNoRoute() {
+        first.setStatus("CANCELLED");
+        second.setStatus("CANCELLED");
+
+        rejected(CONFLICT, this::next);
+
+        verifyNoInteractions(maps);
+    }
+
+    @Test
+    void handlesVisitsByItemIdNotPlaceId() {
+        second.setPlace(first.getPlace());
+
+        recordFor(first, "COMPLETED");
+        recordFor(second, "PENDING");
+
+        var r = next();
+
+        assertThat(r.itemId()).isEqualTo(502L);
+
+        assertThat(r.placeId())
+                .isEqualTo(first.getPlace().getPlaceId());
+    }
+
+    @Test
+    void respectsItemOrderAfterReorder() {
+        first.setItemOrder(2);
+        second.setItemOrder(1);
+
+        assertThat(next().itemId()).isEqualTo(502L);
+    }
+
+    @Test
+    void skippedProgressYieldsNextPendingStop() {
+        recordFor(first, "SKIPPED");
+        recordFor(second, "PENDING");
+
+        assertThat(next().itemId()).isEqualTo(502L);
+    }
+
+    @Test
+    void doesNotSilentlyJumpOverInvalidScheduledStop() {
+        first.getPlace().setLongitude(Double.NaN);
+
+        rejected(
+                UNPROCESSABLE_ENTITY,
+                this::next
+        );
+
+        assertThat(first.getStatus()).isEqualTo("PLANNED");
+
+        verifyNoInteractions(maps);
+    }
+
+    @Test
+    void rejectsInvalidAccuracy() {
+        for (double a : List.of(
+                -1.0,
+                Double.NaN,
+                Double.POSITIVE_INFINITY,
+                1_000_001.0
+        )) {
+            rejected(
+                    BAD_REQUEST,
+                    () -> fromMeters(3000, a)
+            );
+        }
+
+        verifyNoInteractions(maps);
+    }
+
+    @Test
+    void completedDayWithStaleStatusIsClosed() {
+        state.setCompletedAt(Instant.now());
+
+        rejected(CONFLICT, this::next);
+
+        verifyNoInteractions(maps);
+    }
+
+    // =========================================================
+    // ĐỒNG BỘ TIẾN ĐỘ, ĐIỀU HƯỚNG VÀ HOÀN THÀNH NGÀY
+    // =========================================================
+
+    @Test
+    void unscheduledFirstStopDoesNotBlockWebOrFinish() {
+        clearTimes(first);
+
+        var list = progress
+                .getProgress(USER, PLAN)
+                .days()
+                .getFirst()
+                .activities();
+
+        assertThat(list.getFirst().status())
+                .isEqualTo("SKIPPED");
+
+        assertThat(list.getFirst().activityProgressId())
+                .isNull();
+
+        assertThat(list.getLast().status())
+                .isEqualTo("PENDING");
+
+        assertThat(next().itemId())
+                .isEqualTo(list.getLast().itemId());
+
+        rejected(
+                CONFLICT,
+                () -> progress.completeDay(USER, PLAN, 1)
+        );
+
+        update(1, 502L, "COMPLETED");
+
+        var result = progress.completeDay(USER, PLAN, 1);
+
+        assertThat(result.status())
+                .isEqualTo("COMPLETED");
+
+        assertThat(result.days().getFirst().status())
+                .isEqualTo("COMPLETED");
+
+        assertThat(plan.getStatus())
+                .isEqualTo("COMPLETED");
+
+        assertThat(records).hasSize(1);
+
+        assertThat(records.getFirst().getItem())
+                .isSameAs(second);
+
+        assertThat(first.getStatus())
+                .isEqualTo("PLANNED");
+
+        rejected(
+                CONFLICT,
+                () -> progress.completeDay(USER, PLAN, 1)
+        );
+
+        verify(reminders).remindTripReview(plan);
+    }
+
+    @Test
+    void emptyDayCanBeFinishedManually() {
+        stops.clear();
+
+        assertThat(
+                progress.completeDay(USER, PLAN, 1).status()
+        ).isEqualTo("COMPLETED");
+
+        assertThat(records).isEmpty();
+    }
+
+    @Test
+    void onlyWaitingAndCancelledNeedsNoArtificialActivityRecords() {
+        clearTimes(first);
+
+        second.setStatus("CANCELLED");
+
+        assertThat(
+                progress.completeDay(USER, PLAN, 1).status()
+        ).isEqualTo("COMPLETED");
+
+        assertThat(records).isEmpty();
+
+        verify(activities, never())
+                .saveAndFlush(any(ActivityProgress.class));
+    }
+
+    @Test
+    void invalidStopsCannotBeMarkedVisitedOrSkipped() {
+        first.setEndTime(first.getStartTime());
+
+        second.setStatus("CANCELLED");
+
+        for (String status : List.of(
+                "COMPLETED",
+                "SKIPPED"
+        )) {
+            rejected(
+                    CONFLICT,
+                    () -> update(1, 501L, status)
+            );
+
+            rejected(
+                    CONFLICT,
+                    () -> update(1, 502L, status)
+            );
+        }
+
+        clearTimes(first);
+
+        rejected(
+                CONFLICT,
+                () -> update(1, 501L, "COMPLETED")
+        );
+
+        assertThat(records).isEmpty();
+    }
+
+    @Test
+    void completedVisitDoesNotCoverASecondVisitOrUseStaleProgress() {
+        second.setPlace(first.getPlace());
+
+        recordFor(first, "COMPLETED");
+
+        recordFor(
+                item(day, 503L, 3, LAT, LNG),
+                "SKIPPED"
+        );
+
+        rejected(
+                CONFLICT,
+                () -> progress.completeDay(USER, PLAN, 1)
+        );
+
+        assertThat(state.getStatus())
+                .isEqualTo("IN_PROGRESS");
+
+        assertThat(next().itemId())
+                .isEqualTo(502L);
+
+        update(1, 502L, "SKIPPED");
+
+        assertThat(
+                progress.completeDay(USER, PLAN, 1).status()
+        ).isEqualTo("COMPLETED");
+    }
+
+    @Test
+    void historicProgressIsNotOverwrittenByDisplayStatus() {
+        clearTimes(first);
+
+        second.setStatus("CANCELLED");
+
+        recordFor(first, "COMPLETED");
+        recordFor(second, "PENDING");
+
+        var list = progress
+                .getProgress(USER, PLAN)
+                .days()
+                .getFirst()
+                .activities();
+
+        assertThat(list.getFirst().status())
+                .isEqualTo("COMPLETED");
+
+        assertThat(list.getLast().status())
+                .isEqualTo("SKIPPED");
+
+        assertThat(records.getLast().getStatus())
+                .isEqualTo("PENDING");
+    }
+
+    @Test
+    void noFalseSkipsBeforeStart() {
+        clearTimes(first);
+
+        plan.setStatus("PLANNED");
+
+        trip = null;
+
+        states.clear();
+
+        var result = progress.getProgress(USER, PLAN);
+
+        assertThat(result.status())
+                .isEqualTo("NOT_STARTED");
+
+        assertThat(
+                result.days()
+                        .getFirst()
+                        .activities()
+                        .getFirst()
+                        .status()
+        ).isEqualTo("PENDING");
+
+        assertThat(records).isEmpty();
+    }
+
+    @Test
+    void manualSkipAllowedWithInvalidCoordinates() {
+        first.getPlace().setLatitude(null);
+
+        update(1, 501L, "SKIPPED");
+
+        assertThat(records.getFirst().getCompletedAt())
+                .isNull();
+
+        assertThat(next().itemId())
+                .isEqualTo(502L);
+    }
+
+    @Test
+    void repeatedCompletionPreservesTimestampAndTrimsNotes() {
+        var old = recordFor(first, "COMPLETED");
+
+        var time = Instant.parse("2026-12-01T04:00:00Z");
+
+        old.setCompletedAt(time);
+
+        update(1, 501L, "COMPLETED");
+
+        assertThat(records).hasSize(1);
+
+        assertThat(old.getCompletedAt())
+                .isEqualTo(time);
+
+        assertThat(old.getNotes())
+                .isEqualTo("Ghi chú");
+
+        update(1, 501L, "SKIPPED");
+
+        assertThat(old.getCompletedAt()).isNull();
+    }
+
+    @Test
+    void mismatchedOwnerDayAndInvalidStatusAreRejected() {
+        rejected(
+                NOT_FOUND,
+                () -> progress.completeDay(99L, PLAN, 1)
+        );
+
+        rejected(
+                BAD_REQUEST,
+                () -> update(1, 501L, "PENDING")
+        );
+
+        second.setDay(addDay(2));
+
+        rejected(
+                NOT_FOUND,
+                () -> update(1, 502L, "COMPLETED")
+        );
+
+        assertThat(records).isEmpty();
+    }
+
+    @Test
+    void staleRunningStatesAreRejected() {
+        state.setCompletedAt(Instant.now());
+
+        rejected(
+                CONFLICT,
+                () -> update(1, 501L, "SKIPPED")
+        );
+
+        rejected(
+                CONFLICT,
+                () -> progress.completeDay(USER, PLAN, 1)
+        );
+
+        rejected(
+                CONFLICT,
+                () -> progress.startDay(USER, PLAN, 1)
+        );
+
+        state.setCompletedAt(null);
+
+        trip.setCompletedAt(Instant.now());
+
+        rejected(CONFLICT, this::next);
+
+        rejected(
+                CONFLICT,
+                () -> progress.completeDay(USER, PLAN, 1)
+        );
+
+        rejected(
+                CONFLICT,
+                () -> progress.startDay(USER, PLAN, 1)
+        );
+    }
+
+    @Test
+    void startingTwiceDoesNotDuplicateTheRunningDay() {
+        assertThat(
+                progress.startDay(USER, PLAN, 1).status()
+        ).isEqualTo("IN_PROGRESS");
+
+        assertThat(
+                progress.startDay(USER, PLAN, 1).status()
+        ).isEqualTo("IN_PROGRESS");
+
+        verify(dayProgress, never())
+                .saveAndFlush(any(TripDayProgress.class));
+
+        verify(trips, never())
+                .saveAndFlush(any(TripProgress.class));
+    }
+
+    @Test
+    void cannotStartSecondDayUntilFirstFinished() {
+        addDay(2);
+
+        rejected(
+                CONFLICT,
+                () -> progress.startDay(USER, PLAN, 2)
+        );
+
+        assertThat(states).containsOnlyKeys(DAY);
+    }
+
+    @Test
+    void finishingOneDayDoesNotFinishTheWholeTrip() {
+        addDay(2);
+
+        update(1, 501L, "COMPLETED");
+        update(1, 502L, "SKIPPED");
+
+        var result = progress.completeDay(USER, PLAN, 1);
+
+        assertThat(result.days().getFirst().status())
+                .isEqualTo("COMPLETED");
+
+        assertThat(result.days().getLast().status())
+                .isEqualTo("NOT_STARTED");
+
+        assertThat(result.status())
+                .isEqualTo("IN_PROGRESS");
+
+        assertThat(plan.getStatus())
+                .isEqualTo("IN_PROGRESS");
+
+        verifyNoInteractions(reminders);
+    }
+
+    @Test
+    void firstStartMovesDateRangeAndDoesNotWriteFakeSkips() {
+        var today = LocalDate.now(
+                ZoneId.of("Asia/Ho_Chi_Minh")
+        );
+
+        plan.setStatus("DRAFT");
+
+        plan.setStartDate(today.plusDays(5));
+        plan.setEndDate(today.plusDays(7));
+
+        trip = null;
+
+        states.clear();
+
+        clearTimes(first);
+        clearTimes(second);
+
+        var result = progress.startDay(USER, PLAN, 1);
+
+        assertThat(result.status())
+                .isEqualTo("IN_PROGRESS");
+
+        assertThat(result.days().getFirst().status())
+                .isEqualTo("IN_PROGRESS");
+
+        assertThat(result.days().getFirst().visitDate())
+                .isEqualTo(today);
+
+        assertThat(plan.getEndDate())
+                .isEqualTo(today.plusDays(2));
+
+        assertThat(plan.getStatus())
+                .isEqualTo("IN_PROGRESS");
+
+        assertThat(
+                progress.completeDay(USER, PLAN, 1).status()
+        ).isEqualTo("COMPLETED");
+
+        assertThat(records).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Ghé lại cùng địa điểm ngày 2 phải xác nhận lượt mới")
+    void revisitOnSecondDayRequiresSeparateConfirmation() {
+        var day2 = addDay(2);
+
+        var again = item(
+                day2,
+                503L,
+                1,
+                LAT,
+                LNG
+        );
+
+        again.setPlace(first.getPlace());
+
+        stops.add(again);
+
+        clearTimes(second);
+
+        update(1, 501L, "COMPLETED");
+
+        progress.completeDay(USER, PLAN, 1);
+
+        rejected(
+                CONFLICT,
+                () -> route(2, "car")
+        );
+
+        progress.startDay(USER, PLAN, 2);
+
+        rejected(CONFLICT, this::next);
+
+        var r = route(2, "car");
+
+        assertThat(r.dayId())
+                .isEqualTo(day2.getDayId());
+
+        assertThat(r.itemId())
+                .isEqualTo(503L);
+
+        assertThat(r.placeId())
+                .isEqualTo(first.getPlace().getPlaceId());
+
+        rejected(
+                CONFLICT,
+                () -> progress.completeDay(USER, PLAN, 2)
+        );
+
+        verifyNoInteractions(reminders);
+
+        update(2, 503L, "COMPLETED");
+
+        assertThat(
+                progress.completeDay(USER, PLAN, 2).status()
+        ).isEqualTo("COMPLETED");
+
+        assertThat(records)
+                .extracting(a -> a.getItem().getItemId())
+                .containsExactly(501L, 503L);
+
+        verify(reminders).remindTripReview(plan);
+    }
 }
