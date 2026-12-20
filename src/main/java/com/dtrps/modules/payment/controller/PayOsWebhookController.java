@@ -11,7 +11,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-/** PayOS báo kết quả thanh toán. Công khai, nên chữ ký phải được kiểm tra trước mọi xử lý. */
+/** Webhook cong khai nhan ket qua thanh toan tu PayOS (khong dung JWT ma xac thuc bang chu ky HMAC-SHA256). */
 @RestController
 public class PayOsWebhookController {
   private static final String PAID_CODE = "00";
@@ -30,18 +30,21 @@ public class PayOsWebhookController {
 
   @PostMapping("/api/payments/payos/webhook")
   public Map<String, Boolean> receive(@RequestBody JsonNode body) {
+    // Buoc 1: Tach object "data" va kiem tra chu ky HMAC-SHA256 voi checksumKey truoc moi xu ly
     JsonNode data = body.path("data");
     if (!gateway.verifyWebhook(data, body.path("signature").asText(null))) {
       throw new ApiException(HttpStatus.BAD_REQUEST, "Chữ ký không hợp lệ");
     }
-    // Trang Cài đặt hệ thống hiện lần cuối PayOS gọi về (để biết webhook đã đăng ký đúng)
+    // Buoc 2: Luu moc thoi gian lan cuoi PayOS goi webhook (hien thi trong Cai dat he thong cua Admin)
     settings.markPayOsWebhook();
+    // Buoc 3: Neu ma code == "00" (da thanh toan thanh cong) -> chuyen sang AdPaymentResultService.apply de kich hoat goi
     if (PAID_CODE.equals(data.path("code").asText())) {
       results.apply(
           data.path("orderCode").asLong(),
           new AdPaymentResultService.GatewayResult(
               "PAID", data.path("amount").asLong(), data.path("reference").asText(null)));
     }
+    // Buoc 4: Tra ve { "success": true } de PayOS biet server da nhan webhook thanh cong
     return Map.of("success", true);
   }
 }

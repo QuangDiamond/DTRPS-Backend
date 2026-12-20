@@ -51,6 +51,7 @@ public class BusinessListingService {
 
   static final String PLACE_DRAFT = "DRAFT";
   static final String PLACE_ACTIVE = "ACTIVE";
+  static final String PLACE_PAUSED = "PAUSED";
 
   static final String AUDIT_ENTITY = "BusinessListing";
   static final String ACTION_SUBMITTED = "LISTING_SUBMITTED";
@@ -58,6 +59,8 @@ public class BusinessListingService {
   static final String ACTION_RESUBMITTED = "LISTING_RESUBMITTED";
   static final String ACTION_APPROVED = "LISTING_APPROVED";
   static final String ACTION_REJECTED = "LISTING_REJECTED";
+  static final String ACTION_SUSPENDED = "LISTING_SUSPENDED";
+  static final String ACTION_RESTORED = "LISTING_RESTORED";
 
   private static final String PROFILE_NOT_ACTIVE =
       "Hồ sơ doanh nghiệp của bạn cần được duyệt trước khi đăng ký địa điểm";
@@ -65,6 +68,8 @@ public class BusinessListingService {
   private static final String NOT_EDITABLE =
       "Địa điểm đã được duyệt — vui lòng gửi đề xuất chỉnh sửa để Admin xét duyệt";
   private static final String NOT_PENDING = "Chỉ có thể duyệt hoặc từ chối địa điểm đang chờ duyệt";
+  private static final String NOT_APPROVED = "Chỉ có thể tạm ẩn địa điểm đang hiển thị";
+  private static final String NOT_SUSPENDED = "Chỉ có thể hiện lại địa điểm đang bị tạm ẩn";
   private static final String BUSINESS_NOT_ACTIVE =
       "Doanh nghiệp của địa điểm này đang không hoạt động";
 
@@ -240,6 +245,37 @@ public class BusinessListingService {
         listing, note, placeDetails.read(listing.getPlace().getPlaceId()));
   }
 
+  /** Tam an dia diem doi tac dang hien thi: an khoi du khach/AI va thong bao realtime cho doi tac. */
+  @Transactional
+  public BusinessListingResponse suspend(Long adminId, Long listingId, String reason) {
+    BusinessListing listing = find(listingId);
+    if (!APPROVED.equals(listing.getStatus())) {
+      throw new ApiException(HttpStatus.CONFLICT, NOT_APPROVED);
+    }
+    String note = reason.trim();
+    listing.setStatus(SUSPENDED);
+    listing.getPlace().setStatus(PLACE_PAUSED);
+    auditService.record(adminId, ACTION_SUSPENDED, AUDIT_ENTITY, listingId, note);
+    notices.listingVisibilityChanged(listing, false, note);
+    return BusinessListingResponse.from(
+        listing, note, placeDetails.read(listing.getPlace().getPlaceId()));
+  }
+
+  /** Mo hien thi tro lai dia diem doi tac dang bi tam an. */
+  @Transactional
+  public BusinessListingResponse restore(Long adminId, Long listingId) {
+    BusinessListing listing = find(listingId);
+    if (!SUSPENDED.equals(listing.getStatus())) {
+      throw new ApiException(HttpStatus.CONFLICT, NOT_SUSPENDED);
+    }
+    requireActiveBusiness(listing);
+    listing.setStatus(APPROVED);
+    listing.getPlace().setStatus(PLACE_ACTIVE);
+    auditService.record(adminId, ACTION_RESTORED, AUDIT_ENTITY, listingId);
+    notices.listingVisibilityChanged(listing, true, null);
+    return toResponse(listing);
+  }
+
   // ===== Shared with ListingRevisionService =====
 
   BusinessProfile activeBusinessOf(Long userId) {
@@ -269,11 +305,17 @@ public class BusinessListingService {
 
   BusinessListingResponse toResponse(BusinessListing listing) {
     String note =
-        REJECTED.equals(listing.getStatus())
-            ? auditService
-                .latestDescription(AUDIT_ENTITY, listing.getListingId(), ACTION_REJECTED)
-                .orElse(null)
-            : null;
+        switch (listing.getStatus()) {
+          case REJECTED ->
+              auditService
+                  .latestDescription(AUDIT_ENTITY, listing.getListingId(), ACTION_REJECTED)
+                  .orElse(null);
+          case SUSPENDED ->
+              auditService
+                  .latestDescription(AUDIT_ENTITY, listing.getListingId(), ACTION_SUSPENDED)
+                  .orElse(null);
+          default -> null;
+        };
     return BusinessListingResponse.from(
         listing, note, placeDetails.read(listing.getPlace().getPlaceId()));
   }

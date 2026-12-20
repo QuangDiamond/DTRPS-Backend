@@ -66,16 +66,17 @@ public class PaymentIssueService {
     this.clock = clock;
   }
 
-  // ===== Đối tác =====
+  // ===== Doi tac bao su co thanh toan =====
 
-  /** Hỏi lại PayOS trước: tiền đã về thì gói tự kích hoạt, không cần tạo phiếu. */
+  // Buoc 1: Hoi lai PayOS truoc — neu tien da ve thi goi tu kich hoat, khong can tao phieu su co
   public void report(Long userId, long orderCode, AdDtos.ReportIssueRequest request) {
     requireReportable(ownedPayment(userId, orderCode));
     try {
       sync.reconcile(orderCode);
     } catch (ApiException e) {
-      // PayOS tạm lỗi vẫn cho gửi phiếu: admin sẽ đối soát lại sau
+      // PayOS tam loi mang van cho doi tac gui phieu de Admin doi soat sau
     }
+    // Buoc 2: Doc lai don sau khi reconcile; neu van chua thanh cong thi luu phieu vao bang payment_issues
     Payment payment = ownedPayment(userId, orderCode);
     requireReportable(payment);
     try {
@@ -85,6 +86,7 @@ public class PaymentIssueService {
     }
   }
 
+  // Luu ban ghi phieu su co moi (status = OPEN) va ban thong bao SSE den tat ca Admin
   private void create(Long userId, Payment payment, AdDtos.ReportIssueRequest request) {
     if (issues.existsByPaymentPaymentIdAndStatus(payment.getPaymentId(), OPEN)) {
       throw new ApiException(HttpStatus.CONFLICT, ALREADY_OPEN);

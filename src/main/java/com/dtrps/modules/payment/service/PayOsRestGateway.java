@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+/** Cong giao tiep REST truc tiep voi API PayOS (tao link QR, hoi trang thai don, huy link, xac thuc webhook). */
 @Service
 public class PayOsRestGateway implements PayOsGateway {
   private static final Logger log = LoggerFactory.getLogger(PayOsRestGateway.class);
@@ -29,6 +30,7 @@ public class PayOsRestGateway implements PayOsGateway {
 
   public PayOsRestGateway(PayOsProperties properties) {
     this.properties = properties;
+    // Dat timeout ket noi 5s, doc du lieu 15s de tranh treo thread khi mang cham
     SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
     factory.setConnectTimeout(Duration.ofSeconds(5));
     factory.setReadTimeout(Duration.ofSeconds(15));
@@ -39,6 +41,7 @@ public class PayOsRestGateway implements PayOsGateway {
     this.restClient = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
   }
 
+  // Goi POST /v2/payment-requests len PayOS de tao link QR thanh toan (kem chu ky HMAC-SHA256)
   @Override
   public PaymentLink createLink(
       long orderCode,
@@ -55,6 +58,7 @@ public class PayOsRestGateway implements PayOsGateway {
     body.put("cancelUrl", cancelUrl);
     body.put("returnUrl", returnUrl);
     body.put("expiredAt", expiredAtEpochSeconds);
+    // Ky payload bang checksumKey truoc khi gui len PayOS
     body.put(
         "signature",
         PayOsSignature.forPaymentRequest(
@@ -63,6 +67,7 @@ public class PayOsRestGateway implements PayOsGateway {
     return new PaymentLink(data.path("paymentLinkId").asText(), data.path("checkoutUrl").asText());
   }
 
+  // Goi GET /v2/payment-requests/{orderCode} de hoi trang thai thuc te va so tien da tra tren PayOS
   @Override
   public OrderStatus getStatus(long orderCode) {
     requireConfigured();
@@ -82,12 +87,14 @@ public class PayOsRestGateway implements PayOsGateway {
     }
   }
 
+  // Goi POST /v2/payment-requests/{orderCode}/cancel de huy link thanh toan tren PayOS
   @Override
   public void cancel(long orderCode, String reason) {
     requireConfigured();
     post("/v2/payment-requests/" + orderCode + "/cancel", Map.of("cancellationReason", reason), "cancel");
   }
 
+  // Xac thuc chu ky webhook PayOS gui ve bang checksumKey
   @Override
   public boolean verifyWebhook(JsonNode data, String signature) {
     requireConfigured();

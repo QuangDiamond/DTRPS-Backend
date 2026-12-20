@@ -12,13 +12,13 @@ import java.util.TreeMap;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
-/** Chữ ký HMAC-SHA256 của PayOS: khi tạo link thanh toán và khi kiểm tra webhook. */
+/** Tien ich ky va xac thuc chu ky HMAC-SHA256 cua PayOS (dung khi tao link QR va nhan webhook). */
 public final class PayOsSignature {
   private static final String ALGORITHM = "HmacSHA256";
 
   private PayOsSignature() {}
 
-  /** Chữ ký tạo link: các trường theo đúng thứ tự bảng chữ cái PayOS quy định. */
+  // Tao chu ky cho request tao link QR: ghep 5 truong theo dung thu tu alphabet PayOS quy dinh roi bam HmacSHA256
   public static String forPaymentRequest(
       long amount,
       String cancelUrl,
@@ -40,18 +40,19 @@ public final class PayOsSignature {
     return hmac(data, checksumKey);
   }
 
-  /** Webhook hợp lệ khi chữ ký khớp với object {@code data} (so sánh an toàn thời gian). */
+  // Kiem tra chu ky webhook tu PayOS: sap xep key cua object data theo alphabet, bam lai va so sanh constant-time
   public static boolean verifyWebhook(JsonNode data, String signature, String checksumKey) {
     if (data == null || !data.isObject() || signature == null || signature.isBlank()) {
       return false;
     }
     String expected = hmac(canonical(data), checksumKey);
+    // Dung MessageDigest.isEqual de chong tan cong do thoi gian (timing attack)
     return MessageDigest.isEqual(
         expected.getBytes(StandardCharsets.UTF_8),
         signature.trim().toLowerCase().getBytes(StandardCharsets.UTF_8));
   }
 
-  /** Sắp xếp key theo bảng chữ cái, nối key=value bằng &, giá trị rỗng thay cho null. */
+  // Sap xep cac key cua JSON data theo thu tu bang chu cai, noi dang key=value bang dau & (null thanh chuoi rong)
   static String canonical(JsonNode data) {
     TreeMap<String, JsonNode> sorted = new TreeMap<>();
     data.fields().forEachRemaining(entry -> sorted.put(entry.getKey(), entry.getValue()));

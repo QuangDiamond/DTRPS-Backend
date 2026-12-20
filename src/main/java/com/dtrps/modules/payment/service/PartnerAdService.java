@@ -165,9 +165,10 @@ public class PartnerAdService {
         page.map(payment -> AdMappers.toPayment(payment, latest.get(payment.getPaymentId()))));
   }
 
-  /** Đối tác bấm "Tôi đã thanh toán": hỏi lại PayOS, kể cả đơn đã huỷ / hết hạn trên hệ thống. */
+  // Nut "Toi da thanh toan, kiem tra lai": chu dong goi AdPaymentSyncService.reconcile hoi PayOS ngay
   public AdDtos.PaymentItem checkPayment(Long userId, long orderCode) {
     Payment payment = ownedPayment(userId, orderCode);
+    // Cho phep kiem tra ca don dang PENDING lan don da CANCELLED (phong truong hop chuyen tien muon)
     if (PENDING.equals(payment.getStatus())
         || AdPaymentResultService.CANCELLED.equals(payment.getStatus())) {
       sync.reconcile(orderCode);
@@ -179,7 +180,7 @@ public class PartnerAdService {
     return AdMappers.toPayment(payment, latestIssues(List.of(payment)).get(payment.getPaymentId()));
   }
 
-  /** Phiếu sự cố mới nhất của từng đơn */
+  // Lay phieu su co moi nhat cho tung don thanh toan (tranh N+1 query)
   private Map<Long, PaymentIssue> latestIssues(Collection<Payment> items) {
     Map<Long, PaymentIssue> latest = new HashMap<>();
     if (!items.isEmpty()) {
@@ -191,19 +192,20 @@ public class PartnerAdService {
     return latest;
   }
 
-  /** Trạng thái đơn sau khi quay về từ PayOS: luôn hỏi lại PayOS, không tin tham số trên URL. */
+  // Trang ket qua goi polling vao day sau khi PayOS redirect ve: luon hoi lai PayOS, khong tin query string tren URL
   public AdDtos.PaymentItem paymentStatus(Long userId, long orderCode) {
     Payment payment = ownedPayment(userId, orderCode);
     if (PENDING.equals(payment.getStatus())) {
       try {
         sync.reconcile(orderCode);
       } catch (ApiException e) {
-        // PayOS tạm lỗi: trả trạng thái hiện có, trang kết quả sẽ hỏi lại
+        // Neu PayOS tam loi mang: tra ve trang thai hien tai trong DB de FE tiep tuc poll lan sau
       }
     }
     return withIssue(ownedPayment(userId, orderCode));
   }
 
+  // Doi tac bam "Huy don": kiem tra don dang PENDING roi goi AdPaymentSyncService.cancelByPartner
   public AdDtos.PaymentItem cancelPayment(Long userId, long orderCode) {
     Payment payment = ownedPayment(userId, orderCode);
     if (!PENDING.equals(payment.getStatus())) {
@@ -213,7 +215,7 @@ public class PartnerAdService {
     return withIssue(ownedPayment(userId, orderCode));
   }
 
-  // ===== Mua gói =====
+  // ===== Mua goi va tao link QR PayOS =====
 
   public AdDtos.CheckoutResponse checkout(Long userId, Long packageId) {
     return checkout(userId, packageId, null);
@@ -231,24 +233,29 @@ public class PartnerAdService {
     return startPayment(() -> prepareRenewal(userId), origin);
   }
 
-  /** Ghi đơn trong một transaction, gọi PayOS bên ngoài để không giữ kết nối DB khi chờ mạng. */
+  // Luong tao don 3 buoc: (1) mo Transaction 1 luu don PENDING -> (2) goi mang PayOS NGOAI transaction -> (3) mo Transaction 2 luu checkoutUrl
   private AdDtos.CheckoutResponse startPayment(
       java.util.function.Supplier<Payment> prepare, String origin) {
     Payment payment;
     try {
+      // Transaction 1: kiem tra dieu kien va INSERT ban ghi subscriptions + payments vao PostgreSQL
       payment = transaction.execute(status -> prepare.get());
     } catch (DataIntegrityViolationException e) {
+      // Chan double-click tao 2 don cung luc bang unique constraint trong DB
       throw new ApiException(
           HttpStatus.CONFLICT, "Đơn đang được tạo, vui lòng thử lại sau giây lát");
     }
+    // Neu don PENDING cu van con han link -> dung lai checkoutUrl cu, khong goi PayOS tao lai
     if (payment.getCheckoutUrl() != null) {
       return new AdDtos.CheckoutResponse(
           payment.getTransactionReference(), payment.getCheckoutUrl());
     }
     long orderCode = Long.parseLong(payment.getTransactionReference());
+    // Xac dinh domain FE hop le (smarttravel.site hoac localhost:5173) de PayOS redirect ve dung trang
     String resultUrl = resolveWebBaseUrl(origin) + RESULT_PATH;
     PayOsGateway.PaymentLink link;
     try {
+      // Buoc 2 (ngoai DB transaction): goi PayOsRestGateway.createLink tao ma QR tren PayOS
       link =
           gateway.createLink(
               orderCode,
@@ -258,9 +265,11 @@ public class PartnerAdService {
               resultUrl,
               payment.getLinkExpiresAt().getEpochSecond());
     } catch (ApiException e) {
+      // Neu goi PayOS that bai -> chuyen payment sang FAILED va subscription sang CANCELLED
       markLinkFailed(payment.getPaymentId());
       throw e;
     }
+    // Transaction 2: cap nhat payment_link_id va checkout_url do PayOS tra ve vao bang payments
     transaction.executeWithoutResult(
         status -> {
           Payment saved = payments.findById(payment.getPaymentId()).orElseThrow();
@@ -270,6 +279,7 @@ public class PartnerAdService {
     return new AdDtos.CheckoutResponse(payment.getTransactionReference(), link.checkoutUrl());
   }
 
+  // Chon base URL redirect an toan theo whitelist domain (tranh bi open-redirect)
   private String resolveWebBaseUrl(String origin) {
     if (origin != null && !origin.isBlank()) {
       String clean = trimSlash(origin.trim());
@@ -284,6 +294,7 @@ public class PartnerAdService {
     return trimSlash(properties.webUrl());
   }
 
+  // Danh dau don FAILED khi khong tao duoc link thanh toan tren PayOS
   private void markLinkFailed(Long paymentId) {
     transaction.executeWithoutResult(
         status -> {
@@ -297,6 +308,7 @@ public class PartnerAdService {
         });
   }
 
+  // Chuan bi don mua moi: kiem tra ho so ACTIVE, chua co goi dang chay, co >= 1 dia diem duyet, goi dang mo ban
   private Payment prepareInitial(Long userId, Long packageId) {
     BusinessProfile business = activeBusiness(userId);
     Long businessId = business.getBusinessId();
@@ -316,6 +328,7 @@ public class PartnerAdService {
             .filter(item -> ACTIVE.equals(item.getStatus()))
             .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Gói không còn được bán"));
 
+    // Kiem tra don PENDING cu: con han thi dung lai (neu trung goi), het han thi dong de tao don moi
     Optional<Payment> reusable = reuseOrClosePending(businessId);
     if (reusable.isPresent()) {
       AdPackage pendingPackage = reusable.get().getSubscription().getAdPackage();
@@ -327,6 +340,7 @@ public class PartnerAdService {
       return reusable.get();
     }
 
+    // Luu snapshot thong tin goi vao bang subscriptions (status mac dinh PENDING)
     Instant now = clock.instant();
     Subscription subscription = new Subscription();
     subscription.setBusiness(business);
@@ -335,13 +349,15 @@ public class PartnerAdService {
     subscription.setMaxPlaces(adPackage.getMaxPlaces());
     subscription.setDurationDays(adPackage.getDurationDays());
     subscription.setMonthlyFee(adPackage.getPrice());
-    // Ngày tạm (cột bắt buộc có giá trị), được ghi lại khi thanh toán xong
+    // Ngay tam (cot NOT NULL), se duoc cap nhat lai dung thoi diem thanh toan thanh cong
     subscription.setStartDate(now);
     subscription.setEndDate(now.plus(Duration.ofDays(adPackage.getDurationDays())));
     subscription = subscriptions.saveAndFlush(subscription);
+    // Tao ban ghi payments (payment_type = INITIAL)
     return newPayment(subscription, business, AdPaymentResultService.INITIAL, null, now);
   }
 
+  // Chuan bi don gia han: khoa goi dang ACTIVE, kiem tra cua so gia han OPEN, tao don RENEWAL
   private Payment prepareRenewal(Long userId) {
     BusinessProfile business = activeBusiness(userId);
     Subscription subscription =
@@ -356,7 +372,7 @@ public class PartnerAdService {
                 () ->
                     new ApiException(
                         HttpStatus.CONFLICT,
-                        // Số ngày do admin chỉnh ở Cài đặt hệ thống (rules.renewal_notice_days)
+                        // So ngay do admin chinh o Cai dat he thong (rules.renewal_notice_days)
                         "Chỉ gia hạn được trong "
                             + settings.renewalNotice().toDays()
                             + " ngày cuối của gói"));
@@ -368,7 +384,7 @@ public class PartnerAdService {
         subscription, business, AdPaymentResultService.RENEWAL, window, clock.instant());
   }
 
-  /** Đơn đang chờ còn hạn thì dùng lại link; đơn quá hạn thì đóng để tạo đơn mới. */
+  // Don dang cho con han link thi tai su dung; don qua han link thi chuyen sang CANCELLED
   private Optional<Payment> reuseOrClosePending(Long businessId) {
     Instant now = clock.instant();
     for (Payment pending :
@@ -388,6 +404,7 @@ public class PartnerAdService {
     return Optional.empty();
   }
 
+  // Tao ban ghi Payment moi, sinh orderCode tu PostgreSQL sequence payos_order_code_seq va luu DB
   private Payment newPayment(
       Subscription subscription,
       BusinessProfile business,
@@ -404,7 +421,7 @@ public class PartnerAdService {
     payment.setTransactionReference(String.valueOf(payments.nextOrderCode()));
     payment.setPaymentType(type);
     payment.setRenewalWindow(window);
-    // Thời hạn link do admin chỉnh ở Cài đặt hệ thống
+    // Thoi han link QR (mac dinh 15 phut) do admin cau hinh trong Cai dat he thong
     payment.setLinkExpiresAt(now.plus(settings.paymentLinkTtl()));
     return payments.saveAndFlush(payment);
   }

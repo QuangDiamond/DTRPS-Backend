@@ -67,7 +67,7 @@ public class AdLifecycleJobs {
     this.clock = clock;
   }
 
-  /** Phòng webhook bị mất; đồng thời huỷ các link đã quá hạn. */
+  // Job 1 (moi 5 phut): quet cac don PENDING > 2 phut de doi soat voi PayOS (phong mat webhook & huy link het han)
   @Scheduled(fixedDelay = FIVE_MINUTES)
   void reconcilePendingPayments() {
     Instant before = clock.instant().minus(RECONCILE_AFTER);
@@ -82,6 +82,7 @@ public class AdLifecycleJobs {
     }
   }
 
+  // Job 2 (moi 15 phut): tim cac goi ACTIVE da qua end_date -> ket thuc goi, tat quang cao va bao SSE cho doi tac
   @Scheduled(fixedDelay = FIFTEEN_MINUTES)
   void expireSubscriptions() {
     for (Long id : subscriptions.findExpiredIds(clock.instant())) {
@@ -107,9 +108,10 @@ public class AdLifecycleJobs {
             Map.of("subscriptionId", id)));
   }
 
+  // Job 3 (moi 1 gio): mo cua so gia han (subscription_renewal_windows) cho cac goi sap het han va bao SSE
   @Scheduled(fixedDelay = ONE_HOUR)
   void openRenewalWindows() {
-    // Số ngày nhắc gia hạn do admin chỉnh ở Cài đặt hệ thống
+    // So ngay nhac gia han do admin chinh o Cai dat he thong
     Instant limit = clock.instant().plus(settings.renewalNotice());
     for (Long id : subscriptions.findNeedingRenewalWindow(limit)) {
       transaction.executeWithoutResult(status -> openWindow(id));

@@ -74,4 +74,17 @@ public class AdminBusinessListingController {
       @Valid @RequestBody RejectListingRequest request) {
     return listingService.reject(CurrentUser.id(jwt), id, request.reason());
   }
+
+  @PostMapping("/{id}/suspend")
+  public BusinessListingResponse suspend(
+      @AuthenticationPrincipal Jwt jwt,
+      @PathVariable Long id,
+      @Valid @RequestBody RejectListingRequest request) {
+    return listingService.suspend(CurrentUser.id(jwt), id, request.reason());
+  }
+
+  @PostMapping("/{id}/restore")
+  public BusinessListingResponse restore(@AuthenticationPrincipal Jwt jwt, @PathVariable Long id) {
+    return listingService.restore(CurrentUser.id(jwt), id);
+  }
 }

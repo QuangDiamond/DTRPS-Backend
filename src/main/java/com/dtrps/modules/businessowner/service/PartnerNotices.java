@@ -125,6 +125,23 @@ class PartnerNotices {
     notifications.refreshAdmins(notice);
   }
 
+  void listingVisibilityChanged(BusinessListing listing, boolean restored, String reason) {
+    String place = listing.getPlace().getName();
+    Notice notice =
+        new Notice(
+            restored ? "LISTING_RESTORED" : "LISTING_SUSPENDED",
+            restored ? "Địa điểm đã hiển thị trở lại" : "Địa điểm đã bị tạm ẩn",
+            restored
+                ? "\"" + place + "\" đã được Admin mở hiển thị trở lại với du khách."
+                : "\"" + place + "\" đã bị Admin tạm ẩn. Lý do: " + reason + ".",
+            "/partner/locations/" + listing.getListingId(),
+            listingData(listing));
+    notifications.notifyUser(listing.getBusiness().getUser().getUserId(), notice);
+    notifications.refreshAdmins(notice);
+    notifications.refreshEveryone(
+        new Notice("AD_FEATURED_CHANGED", "", "", "/", listingData(listing)));
+  }
+
   // ===== Change requests =====
 
   void revisionSubmitted(BusinessListingRevision revision) {

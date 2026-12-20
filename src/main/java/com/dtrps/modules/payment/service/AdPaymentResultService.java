@@ -77,24 +77,28 @@ public class AdPaymentResultService {
     this.clock = clock;
   }
 
+  // Diem tap trung duy nhat ghi ket qua thanh toan (Webhook, Polling, Check, Job nen deu di qua day)
   @Transactional
   public void apply(long orderCode, GatewayResult result) {
+    // Buoc 1: Khoa dong payment trong DB bang PESSIMISTIC_WRITE (SELECT ... FOR UPDATE) de chong xu ly trung 2 luong
     Optional<Payment> found = payments.lockByReference(GATEWAY, String.valueOf(orderCode));
     if (found.isEmpty()) {
-      // Ví dụ giao dịch mẫu PayOS gửi khi đăng ký webhook
+      // Bo qua don khong ton tai (vi du don test khi dang ky webhook tren dashboard PayOS)
       log.info("PayOS result for unknown order {}", orderCode);
       return;
     }
     Payment payment = found.get();
+    // Buoc 2: Cap nhat trang thai goc tu PayOS va ma tham chieu ngan hang (neu co)
     payment.setGatewayStatus(result.status());
     if (result.reference() != null && !result.reference().isBlank()) {
       payment.setBankReference(result.reference());
     }
+    // Buoc 3: Re nhanh xu ly theo trang thai PayOS tra ve
     switch (result.status()) {
       case "PAID" -> onPaid(payment, result.amount());
       case "CANCELLED", "EXPIRED" -> onCancelled(payment, result.status());
       case "PENDING", "PROCESSING" -> {
-        // Chờ kết quả tiếp theo
+        // Van dang cho khach chuyen khoan, giu nguyen trang thai
       }
       default -> {
         if (PENDING.equals(payment.getStatus())) {
@@ -104,10 +108,12 @@ public class AdPaymentResultService {
     }
   }
 
+  // Xu ly khi PayOS bao PAID: kiem tra idempotency (da SUCCESS thi bo qua) va doi chieu dung so tien
   private void onPaid(Payment payment, long amountPaid) {
     if (SUCCESS.equals(payment.getStatus()) || "REFUNDED".equals(payment.getStatus())) {
       return;
     }
+    // Neu so tien thuc nhan khac gia goi -> bat co needs_review = true cho Admin kiem tra, khong tu kich hoat
     if (payment.getAmount().compareTo(BigDecimal.valueOf(amountPaid)) != 0) {
       flagForReview(
           payment, "Sai số tiền: cần " + payment.getAmount() + ", PayOS báo " + amountPaid);
@@ -116,12 +122,10 @@ public class AdPaymentResultService {
     complete(payment);
   }
 
-  /**
-   * PayOS không ghi nhận nhưng admin đã thấy tiền trong sao kê: kích hoạt tay từ phiếu sự cố. Không
-   * kích hoạt được thì huỷ toàn bộ thay đổi và báo lỗi cho admin.
-   */
+  // Admin kich hoat tay tu phieu su co khi da doi chieu thay tien trong sao ke ngan hang
   @Transactional
   public void activateFromIssue(Long adminId, Long issueId, String bankReference, String reason) {
+    // Khoa phieu su co + khoa dong payment de dam bao an toan dong thoi
     PaymentIssue issue =
         issues
             .lockById(issueId)
@@ -144,6 +148,7 @@ public class AdPaymentResultService {
           HttpStatus.CONFLICT,
           "Không kích hoạt được: đối tác đang có gói khác hoặc gói cần gia hạn đã kết thúc");
     }
+    // Go co review, luu ghi chu + nguoi xu ly phieu va ghi nhat ky audit_logs
     payment.setNeedsReview(false);
     issue.setResolutionNote(reason);
     issue.setHandledBy(users.getReferenceById(adminId));
@@ -155,12 +160,13 @@ public class AdPaymentResultService {
         bankReference + ": " + reason);
   }
 
-  /** Ghi nhận đã thanh toán và kích hoạt dịch vụ; trả false nếu không kích hoạt được. */
+  // Hoan tat thanh toan: cap nhat payments = SUCCESS, kich hoat/gia han subscription, dong phieu su co, ghi audit va day SSE
   private boolean complete(Payment payment) {
     Instant now = clock.instant();
     payment.setStatus(SUCCESS);
     payment.setPaidAt(now);
 
+    // Khoa dong subscription de cap nhat trang thai ACTIVE hoac cong them ngay gia han
     Subscription subscription =
         subscriptions.lockById(payment.getSubscription().getSubscriptionId()).orElseThrow();
     boolean activated =
@@ -169,12 +175,13 @@ public class AdPaymentResultService {
             : activate(payment, subscription, now);
 
     Long userId = payment.getUser().getUserId();
+    // Ghi nhat ky vao bang audit_logs
     auditService.record(
         userId, "AD_PAYMENT_SUCCESS", AUDIT_ENTITY, payment.getPaymentId(), payment.getAmount().toPlainString());
     if (!activated) {
       return false;
     }
-    // Phiếu sự cố đang mở của đơn này không còn cần xử lý
+    // Neu don nay co phieu su co dang OPEN -> tu dong dong sang RESOLVED
     issues
         .findFirstByPaymentPaymentIdAndStatus(payment.getPaymentId(), "OPEN")
         .ifPresent(
@@ -183,6 +190,7 @@ public class AdPaymentResultService {
               issue.setResolutionNote("PayOS đã xác nhận thanh toán");
               issue.setHandledAt(now);
             });
+    // Day thong bao realtime (SSE) + luu DB cho Doi tac va tat ca Admin sau khi commit
     Notice notice =
         new Notice(
             "AD_PAYMENT_SUCCESS",
@@ -207,7 +215,7 @@ public class AdPaymentResultService {
     return true;
   }
 
-  /** Mua mới: gói tính từ lúc thanh toán. Đã có gói khác đang chạy thì để admin hoàn tiền. */
+  // Kich hoat goi mua moi: start_date = now, end_date = now + duration_days; neu da co goi ACTIVE khac thi gan co review
   private boolean activate(Payment payment, Subscription subscription, Instant now) {
     if (ACTIVE.equals(subscription.getStatus())) {
       return false;
@@ -227,7 +235,7 @@ public class AdPaymentResultService {
     return true;
   }
 
-  /** Gia hạn: cộng thêm từ ngày hết hạn cũ. Gói đã kết thúc thì để admin hoàn tiền. */
+  // Gia han goi: cong them duration_days vao end_date cu, keo dai cac quang cao dang chay va dong cua so gia han (USED)
   private boolean renew(Payment payment, Subscription subscription) {
     if (!ACTIVE.equals(subscription.getStatus())) {
       flagForReview(payment, "Trả tiền gia hạn khi gói đã kết thúc, cần hoàn tiền");
@@ -242,6 +250,7 @@ public class AdPaymentResultService {
     return true;
   }
 
+  // Xu ly don bi huy hoac het han: doi payment = CANCELLED, doi subscription = CANCELLED (neu la don mua moi) va bao SSE
   private void onCancelled(Payment payment, String gatewayStatus) {
     if (!PENDING.equals(payment.getStatus())) {
       return;
@@ -264,6 +273,7 @@ public class AdPaymentResultService {
             data(payment)));
   }
 
+  // Bat co needs_review = true cho don bat thuong (sai tien, tra tien khi da co goi) va thong bao Admin
   private void flagForReview(Payment payment, String note) {
     boolean first = !payment.isNeedsReview();
     payment.setNeedsReview(true);

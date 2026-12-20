@@ -9,8 +9,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /**
- * Đối soát một đơn với PayOS. Gọi mạng nằm ngoài transaction; việc ghi kết quả do {@link
- * AdPaymentResultService} đảm nhiệm.
+ * Service doi soat 1 don thanh toan voi PayOS. Goi API mang nam ngoai DB transaction;
+ * viec ghi ket qua vao DB do AdPaymentResultService.apply dam nhiem.
  */
 @Service
 public class AdPaymentSyncService {
@@ -33,22 +33,25 @@ public class AdPaymentSyncService {
     this.clock = clock;
   }
 
-  /** Hỏi PayOS rồi cập nhật. Link đã quá hạn mà vẫn chưa trả thì huỷ luôn. */
+  // Doi soat don: hoi trang thai thuc te tren PayOS roi cap nhat DB; neu link qua han van PENDING thi tu dong huy
   public void reconcile(long orderCode) {
     Payment payment = find(orderCode);
     if (payment == null) {
       return;
     }
+    // Don chua tung tao duoc link QR tren PayOS -> chuyen sang CANCELLED
     if (payment.getCheckoutUrl() == null) {
-      // Chưa từng tạo được link trên PayOS
       if (AdPaymentResultService.PENDING.equals(payment.getStatus())) {
         results.apply(orderCode, new GatewayResult("CANCELLED", 0, null));
       }
       return;
     }
+    // Buoc 1: Goi GET /v2/payment-requests/{orderCode} tren PayOS
     PayOsGateway.OrderStatus status = gateway.getStatus(orderCode);
+    // Buoc 2: Ap dung ket qua (PAID / CANCELLED / EXPIRED / PENDING) vao DB
     results.apply(orderCode, new GatewayResult(status.status(), status.amountPaid(), null));
 
+    // Buoc 3: Neu van dang PENDING nhung link da qua han (link_expires_at) -> huy tren PayOS va dong don
     Payment current = find(orderCode);
     boolean stillWaiting =
         current != null
@@ -62,7 +65,7 @@ public class AdPaymentSyncService {
     }
   }
 
-  /** Đối tác huỷ đơn: hỏi lại trước để không huỷ nhầm đơn vừa trả tiền. */
+  // Doi tac bam huy don: luon reconcile (hoi PayOS) truoc de tranh huy nham don vua thanh toan xong
   public void cancelByPartner(long orderCode) {
     reconcile(orderCode);
     Payment current = find(orderCode);
@@ -72,11 +75,11 @@ public class AdPaymentSyncService {
     }
   }
 
+  // Goi API huy link tren PayOS (neu PayOS bao loi vi link da het han thi chi log lai, khong nem loi)
   private void cancelOnGateway(long orderCode, String reason) {
     try {
       gateway.cancel(orderCode, reason);
     } catch (RuntimeException e) {
-      // Link hết hạn trên PayOS có thể không huỷ được nữa; nếu khách vẫn trả sẽ xử lý trả tiền muộn
       log.info("PayOS cancel skipped for order {}", orderCode);
     }
   }
