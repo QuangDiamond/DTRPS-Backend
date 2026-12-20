@@ -25,7 +25,12 @@ import java.util.stream.Collectors;
 public class ItineraryItemService {
 
     private static final Set<String> STATUSES =
-            Set.of("PLANNED", "COMPLETED", "SKIPPED", "CANCELLED");
+            Set.of(
+                    "PLANNED",
+                    "COMPLETED",
+                    "SKIPPED",
+                    "CANCELLED"
+            );
 
     private final ItineraryDayRepository days;
     private final ItineraryItemRepository items;
@@ -56,7 +61,7 @@ public class ItineraryItemService {
         this.edits = edits;
     }
 
-    // Lưu trạng thái lịch trình trước khi chỉnh sửa
+    // Lưu trạng thái lịch trình trước khi chỉnh sửa.
     private record Change(
             TravelPlan plan,
             List<DayRows> trip,
@@ -80,7 +85,10 @@ public class ItineraryItemService {
         ItineraryDay day = days.findById(dayId)
                 .orElseThrow(this::missingDay);
 
-        checkOwner(userId, day.getItinerary().getPlan());
+        checkOwner(
+                userId,
+                day.getItinerary().getPlan()
+        );
 
         return items.findOrderedByDayId(dayId)
                 .stream()
@@ -139,6 +147,13 @@ public class ItineraryItemService {
 
         change.rows().add(saved);
 
+        // Đồng bộ địa điểm mới với danh sách đã chọn.
+        syncSelection(
+                change,
+                null,
+                saved.getPlace()
+        );
+
         // Có giờ thì sắp xếp theo giờ.
         // Chưa có giờ thì giữ ở cuối danh sách.
         return finish(
@@ -182,6 +197,9 @@ public class ItineraryItemService {
             );
         }
 
+        // Lưu địa điểm trước khi chỉnh sửa.
+        Long oldPlaceId = selectedPlaceId(item);
+
         boolean timeChanged =
                 !Objects.equals(
                         item.getStartTime(),
@@ -198,7 +216,7 @@ public class ItineraryItemService {
                         || !status.equals(item.getStatus())
         );
 
-        // Kiểm tra khi thay đổi địa điểm
+        // Kiểm tra khi thay đổi địa điểm.
         if (request.placeId() != null) {
 
             Place place = requirePlace(
@@ -209,9 +227,11 @@ public class ItineraryItemService {
             if (!place.getPlaceId().equals(
                     item.getPlace().getPlaceId()
             )) {
+
                 item.setPlace(place);
 
-                // Cho phép kiểm tra lại thời tiết của địa điểm mới
+                // Cho phép kiểm tra lại thời tiết
+                // của địa điểm mới.
                 item.setWeatherNotifiedDate(null);
             }
         }
@@ -225,12 +245,29 @@ public class ItineraryItemService {
         item.setEstimatedCost(request.estimatedCost());
         item.setStatus(status);
 
-        // Giữ ghi chú cũ nếu request không gửi ghi chú
+        // Xác định địa điểm sau khi cập nhật.
+        Long newPlaceId = selectedPlaceId(item);
+
+        // Đồng bộ khi thay đổi địa điểm,
+        // hủy hoạt động hoặc khôi phục hoạt động.
+        if (!Objects.equals(oldPlaceId, newPlaceId)) {
+
+            syncSelection(
+                    change,
+                    oldPlaceId,
+                    newPlaceId == null
+                            ? null
+                            : item.getPlace()
+            );
+        }
+
+        // Giữ ghi chú cũ nếu request không gửi ghi chú.
         if (request.notes() != null) {
             item.setNotes(request.notes());
         }
 
-        // Chỉ hoạt động PLANNED được tính lại trong edits.refresh().
+        // Chỉ hoạt động PLANNED được tính lại
+        // trong edits.refresh().
         if (!"PLANNED".equals(status)) {
 
             item.setTravelTimeMinutes(null);
@@ -249,7 +286,9 @@ public class ItineraryItemService {
                     .collect(Collectors.joining("\n"));
 
             item.setNotes(
-                    notes.isBlank() ? null : notes
+                    notes.isBlank()
+                            ? null
+                            : notes
             );
         }
 
@@ -278,15 +317,25 @@ public class ItineraryItemService {
                 itemId
         );
 
+        // Xóa khỏi danh sách hoạt động hiện tại.
         change.rows().remove(item);
 
+        // Kiểm tra toàn bộ chuyến đi trước khi
+        // xóa địa điểm khỏi danh sách đã chọn.
+        syncSelection(
+                change,
+                selectedPlaceId(item),
+                null
+        );
+
         items.delete(item);
+
         items.flush();
 
-        // Đánh lại thứ tự hoạt động còn lại
+        // Đánh lại thứ tự hoạt động còn lại.
         renumber(change.rows());
 
-        // Tính lại khoảng cách, thời gian và cảnh báo
+        // Tính lại khoảng cách, thời gian và cảnh báo.
         refresh(change, false);
     }
 
@@ -315,6 +364,7 @@ public class ItineraryItemService {
         Map<Long, ItineraryItem> byId = new HashMap<>();
 
         for (ItineraryItem item : rows) {
+
             byId.put(
                     item.getItemId(),
                     item
@@ -328,6 +378,7 @@ public class ItineraryItemService {
             ItineraryItem item = byId.remove(id);
 
             if (item == null) {
+
                 throw invalid(
                         "ID hoạt động bị trùng hoặc không thuộc ngày này."
                 );
@@ -337,6 +388,7 @@ public class ItineraryItemService {
         }
 
         rows.clear();
+
         rows.addAll(ordered);
 
         renumber(rows);
@@ -365,13 +417,13 @@ public class ItineraryItemService {
                 .getPlan()
                 .getPlanId();
 
-        // Khóa kế hoạch trước khi khóa các ngày
+        // Khóa kế hoạch trước khi khóa các ngày.
         TravelPlan plan = plans.lockById(planId)
                 .orElseThrow(this::missingDay);
 
         checkOwner(userId, plan);
 
-        // Kiểm tra phiên bản lịch trình ACTIVE mới nhất
+        // Kiểm tra phiên bản lịch trình ACTIVE mới nhất.
         var active = itineraries
                 .findFirstByPlanPlanIdAndStatusOrderByVersionNumberDesc(
                         planId,
@@ -384,32 +436,32 @@ public class ItineraryItemService {
         if (!active.getItineraryId().equals(
                 day.getItinerary().getItineraryId()
         )) {
+
             throw conflict(
                     "Lịch trình đã đổi phiên bản. Vui lòng tải lại."
             );
         }
 
-        // Kiểm tra trạng thái chuyến đi
-        if (
-                finished(plan.getStatus())
+        // Kiểm tra trạng thái chuyến đi.
+        if (finished(plan.getStatus())
 
-                        || progress
-                        .findByItineraryPlanPlanIdOrderByProgressIdAsc(
-                                planId
-                        )
-                        .stream()
-                        .anyMatch(p ->
-                                p.getCompletedAt() != null
-                                        || finished(p.getStatus())
-                        )
-        ) {
+                || progress
+                .findByItineraryPlanPlanIdOrderByProgressIdAsc(
+                        planId
+                )
+                .stream()
+                .anyMatch(p ->
+                        p.getCompletedAt() != null
+                                || finished(p.getStatus())
+                )) {
+
             throw conflict(
                     "Chuyến đi đã hoàn thành hoặc đã hủy."
             );
         }
 
         // Lấy toàn bộ các ngày để kiểm tra việc di chuyển
-        // lặp lại giữa những khu vực xa nhau
+        // lặp lại giữa những khu vực xa nhau.
         List<DayRows> trip = edits.loadDays(
                 active.getItineraryId()
         );
@@ -423,8 +475,9 @@ public class ItineraryItemService {
                 .findFirst()
                 .orElseThrow(this::missingDay);
 
-        // Chặn chỉnh sửa ngày đã bắt đầu hoặc hoàn thành
+        // Chặn chỉnh sửa ngày đã bắt đầu hoặc hoàn thành.
         if (target.locked()) {
+
             throw conflict(
                     "Ngày này đang diễn ra hoặc đã hoàn thành."
             );
@@ -439,7 +492,39 @@ public class ItineraryItemService {
     }
 
     // =====================================================
-    // 7. TÍNH LẠI LỊCH TRÌNH VÀ CẢNH BÁO
+    // 7. ĐỒNG BỘ DANH SÁCH ĐỊA ĐIỂM ĐÃ CHỌN
+    // =====================================================
+
+    private static Long selectedPlaceId(
+            ItineraryItem item
+    ) {
+        return "CANCELLED".equals(item.getStatus())
+                ? null
+                : item.getPlace().getPlaceId();
+    }
+
+    private void syncSelection(
+            Change change,
+            Long oldId,
+            Place added
+    ) {
+        // Lấy tất cả hoạt động của toàn bộ chuyến đi.
+        List<ItineraryItem> all = change.trip()
+                .stream()
+                .flatMap(day -> day.rows().stream())
+                .toList();
+
+        // Dùng chung logic đồng bộ với ItineraryEditService.
+        edits.syncSelection(
+                change.plan(),
+                oldId,
+                added,
+                all
+        );
+    }
+
+    // =====================================================
+    // 8. TÍNH LẠI LỊCH TRÌNH VÀ CẢNH BÁO
     // =====================================================
 
     private void refresh(
@@ -460,7 +545,7 @@ public class ItineraryItemService {
     }
 
     // =====================================================
-    // 8. HOÀN TẤT THÊM HOẶC SỬA HOẠT ĐỘNG
+    // 9. HOÀN TẤT THÊM HOẶC SỬA HOẠT ĐỘNG
     // =====================================================
 
     private ItemResponse finish(
@@ -469,10 +554,10 @@ public class ItineraryItemService {
             TransportMode mode,
             boolean sort
     ) {
-        // Backend tính lại thời gian di chuyển theo tuyến mới
+        // Backend tính lại thời gian di chuyển theo tuyến mới.
         refresh(change, sort);
 
-        // Kiểm tra có hoạt động đứng trước hay không
+        // Kiểm tra có hoạt động đứng trước hay không.
         boolean hasPrevious = timed(item)
                 && change.rows()
                 .stream()
@@ -483,16 +568,18 @@ public class ItineraryItemService {
                 );
 
         // Hoạt động đầu ngày không có chặng di chuyển
-        // từ một hoạt động tham quan trước đó
+        // từ một hoạt động tham quan trước đó.
         item.setTransportMode(
-                hasPrevious ? mode : null
+                hasPrevious
+                        ? mode
+                        : null
         );
 
         return response(item);
     }
 
     // =====================================================
-    // 9. KIỂM TRA HOẠT ĐỘNG ĐÃ CÓ GIỜ
+    // 10. KIỂM TRA HOẠT ĐỘNG ĐÃ CÓ GIỜ
     // =====================================================
 
     private boolean timed(ItineraryItem item) {
@@ -503,7 +590,7 @@ public class ItineraryItemService {
     }
 
     // =====================================================
-    // 10. LẤY THỨ TỰ LỚN NHẤT
+    // 11. LẤY THỨ TỰ LỚN NHẤT
     // =====================================================
 
     private int maxOrder(List<ItineraryItem> rows) {
@@ -515,7 +602,7 @@ public class ItineraryItemService {
     }
 
     // =====================================================
-    // 11. ĐÁNH LẠI THỨ TỰ HOẠT ĐỘNG
+    // 12. ĐÁNH LẠI THỨ TỰ HOẠT ĐỘNG
     // =====================================================
 
     private void renumber(List<ItineraryItem> rows) {
@@ -525,7 +612,9 @@ public class ItineraryItemService {
         for (int i = 0; i < rows.size(); i++) {
 
             if (rows.get(i).getItemOrder() != i + 1) {
+
                 changed = true;
+
                 break;
             }
         }
@@ -537,13 +626,14 @@ public class ItineraryItemService {
         int max = maxOrder(rows);
 
         if ((long) max + rows.size() > Integer.MAX_VALUE) {
+
             throw conflict(
                     "Không thể đánh lại số thứ tự hoạt động."
             );
         }
 
-        // Giai đoạn 1 - Đưa về thứ tự tạm
-        // Tránh vi phạm UNIQUE(day_id, item_order)
+        // Giai đoạn 1. Đưa về thứ tự tạm.
+        // Tránh vi phạm UNIQUE(day_id, item_order).
         for (int i = 0; i < rows.size(); i++) {
 
             rows.get(i).setItemOrder(
@@ -553,7 +643,7 @@ public class ItineraryItemService {
 
         items.flush();
 
-        // Giai đoạn 2 - Đưa về thứ tự chính thức
+        // Giai đoạn 2. Đưa về thứ tự chính thức.
         for (int i = 0; i < rows.size(); i++) {
 
             rows.get(i).setItemOrder(i + 1);
@@ -563,7 +653,7 @@ public class ItineraryItemService {
     }
 
     // =====================================================
-    // 12. KIỂM TRA HOẠT ĐỘNG
+    // 13. KIỂM TRA HOẠT ĐỘNG
     // =====================================================
 
     private ItineraryItem requireItem(
@@ -585,6 +675,7 @@ public class ItineraryItemService {
                 ));
 
         if (items.countActivityProgressForItem(itemId) > 0) {
+
             throw conflict(
                     "Hoạt động đã có dữ liệu theo dõi tiến độ."
             );
@@ -594,7 +685,7 @@ public class ItineraryItemService {
     }
 
     // =====================================================
-    // 13. KIỂM TRA ĐỊA ĐIỂM
+    // 14. KIỂM TRA ĐỊA ĐIỂM
     // =====================================================
 
     private Place requirePlace(
@@ -602,6 +693,7 @@ public class ItineraryItemService {
             Long placeId
     ) {
         if (placeId == null) {
+
             throw invalid(
                     "Vui lòng chọn địa điểm."
             );
@@ -614,13 +706,15 @@ public class ItineraryItemService {
                 ));
 
         if (!"ACTIVE".equals(place.getStatus())) {
+
             throw invalid(
                     "Địa điểm chưa hoạt động."
             );
         }
 
-        // Kiểm tra địa điểm thuộc phạm vi chuyến đi
+        // Kiểm tra địa điểm thuộc phạm vi chuyến đi.
         if (!plan.includesProvince(place.getProvince())) {
+
             throw invalid(
                     "Địa điểm phải thuộc tỉnh/thành của chuyến đi."
             );
@@ -630,7 +724,7 @@ public class ItineraryItemService {
     }
 
     // =====================================================
-    // 14. KIỂM TRA PHƯƠNG TIỆN
+    // 15. KIỂM TRA PHƯƠNG TIỆN
     // =====================================================
 
     private TransportMode findMode(Long id) {
@@ -647,7 +741,7 @@ public class ItineraryItemService {
     }
 
     // =====================================================
-    // 15. KIỂM TRA THỜI GIAN
+    // 16. KIỂM TRA THỜI GIAN
     // =====================================================
 
     private void validateTimes(
@@ -655,7 +749,7 @@ public class ItineraryItemService {
             LocalTime end
     ) {
         // Cho phép hoạt động chưa xếp được giờ
-        // nhưng phải để trống cả hai giá trị
+        // nhưng phải để trống cả hai giá trị.
         if ((start == null) != (end == null)) {
 
             throw invalid(
@@ -672,7 +766,7 @@ public class ItineraryItemService {
     }
 
     // =====================================================
-    // 16. KIỂM TRA TRẠNG THÁI CHUYẾN ĐI
+    // 17. KIỂM TRA TRẠNG THÁI CHUYẾN ĐI
     // =====================================================
 
     private boolean finished(String status) {
@@ -682,25 +776,24 @@ public class ItineraryItemService {
     }
 
     // =====================================================
-    // 17. KIỂM TRA QUYỀN SỞ HỮU
+    // 18. KIỂM TRA QUYỀN SỞ HỮU
     // =====================================================
 
     private void checkOwner(
             Long userId,
             TravelPlan plan
     ) {
-        if (
-                userId == null
-                        || !userId.equals(
-                        plan.getUser().getUserId()
-                )
-        ) {
+        if (userId == null
+                || !userId.equals(
+                plan.getUser().getUserId()
+        )) {
+
             throw missingDay();
         }
     }
 
     // =====================================================
-    // 18. XỬ LÝ NGOẠI LỆ
+    // 19. XỬ LÝ NGOẠI LỆ
     // =====================================================
 
     private ApiException missingDay() {
@@ -728,7 +821,7 @@ public class ItineraryItemService {
     }
 
     // =====================================================
-    // 19. CHUYỂN ENTITY THÀNH RESPONSE
+    // 20. CHUYỂN ENTITY THÀNH RESPONSE
     // =====================================================
 
     private ItemResponse response(ItineraryItem item) {

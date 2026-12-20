@@ -1,4 +1,3 @@
-
 package com.dtrps.modules.itinerary.service;
 
 import com.dtrps.exception.ApiException;
@@ -10,68 +9,74 @@ import com.dtrps.modules.itinerary.entity.ItineraryItem;
 import com.dtrps.modules.itinerary.entity.TravelPlan;
 import com.dtrps.modules.itinerary.entity.TripDayProgress;
 import com.dtrps.modules.itinerary.entity.TripProgress;
-import com.dtrps.modules.itinerary.repository.ActivityProgressRepository;
-import com.dtrps.modules.itinerary.repository.ItineraryDayRepository;
-import com.dtrps.modules.itinerary.repository.ItineraryItemRepository;
-import com.dtrps.modules.itinerary.repository.ItineraryRepository;
-import com.dtrps.modules.itinerary.repository.TravelPlanRepository;
-import com.dtrps.modules.itinerary.repository.TripDayProgressRepository;
-import com.dtrps.modules.itinerary.repository.TripProgressRepository;
+import com.dtrps.modules.itinerary.repository.*;
 import com.dtrps.modules.maps.dto.RouteResponse;
 import com.dtrps.modules.maps.service.GeoDistance;
 import com.dtrps.modules.maps.service.MapService;
 import com.dtrps.modules.poi.entity.Place;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
-import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/**
- * Chỉ đường từ GPS hiện tại đến địa điểm PENDING tiếp theo trong ngày.
- *
- * GPS được Frontend lấy sau khi Traveller cấp quyền.
- * Backend không tự đọc vị trí thiết bị và không lưu GPS.
- *
- * Service này chỉ đọc tiến độ và gọi MapService.
- * Việc bắt đầu ngày, hoàn thành hoạt động và hoàn thành ngày
- * thuộc TripProgressService.
- */
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+
 @Service
 public class TripNavigationService {
 
+    // =====================================================
+    // 1. CẤU HÌNH TRẠNG THÁI VÀ PHƯƠNG TIỆN
+    // =====================================================
+
     private static final String ACTIVE = "ACTIVE";
+
     private static final String IN_PROGRESS = "IN_PROGRESS";
-    private static final String PENDING = "PENDING";
+
+    private static final String PLANNED = "PLANNED";
 
     private static final Set<String> VEHICLES =
-            Set.of("car", "bike", "taxi", "truck", "hd");
+            Set.of(
+                    "car",
+                    "bike",
+                    "taxi",
+                    "truck",
+                    "hd"
+            );
 
-    /**
-     * Xa hơn mức này (đường chim bay) thì GPS gần như chắc chắn sai
-     * (VPN, giả lập vị trí, định vị theo IP...) nên không gọi Goong.
-     * Đã lớn hơn chiều dài nước Việt Nam.
-     */
+    // Khoảng cách GPS tối đa cho phép là 2.500 km.
     static final double MAX_NAVIGATION_METERS = 2_500_000;
 
-    /** Bán kính "đã đến nơi": theo sai số GPS, nhưng kẹp trong khoảng này. */
+    // Bán kính tối thiểu để xác định đã đến nơi.
     static final double ARRIVAL_MIN_METERS = 50;
+
+    // Bán kính tối đa để xác định đã đến nơi.
     static final double ARRIVAL_MAX_METERS = 100;
 
-    /** Sai số GPS lớn hơn mức này thì vị trí chỉ mang tính tham khảo. */
+    // GPS có sai số trên 200 m được xem là độ chính xác thấp.
     static final double LOW_ACCURACY_METERS = 200;
 
+    // =====================================================
+    // 2. REPOSITORY VÀ SERVICE
+    // =====================================================
+
     private final TravelPlanRepository planRepository;
+
     private final ItineraryRepository itineraryRepository;
+
     private final ItineraryDayRepository dayRepository;
+
     private final ItineraryItemRepository itemRepository;
+
     private final TripProgressRepository tripProgressRepository;
+
     private final TripDayProgressRepository dayProgressRepository;
+
     private final ActivityProgressRepository activityProgressRepository;
+
     private final MapService mapService;
 
     public TripNavigationService(
@@ -82,8 +87,8 @@ public class TripNavigationService {
             TripProgressRepository tripProgressRepository,
             TripDayProgressRepository dayProgressRepository,
             ActivityProgressRepository activityProgressRepository,
-            MapService mapService) {
-
+            MapService mapService
+    ) {
         this.planRepository = planRepository;
         this.itineraryRepository = itineraryRepository;
         this.dayRepository = dayRepository;
@@ -94,12 +99,10 @@ public class TripNavigationService {
         this.mapService = mapService;
     }
 
-    /**
-     * Lấy tuyến từ vị trí GPS hiện tại đến hoạt động
-     * chưa hoàn thành đầu tiên của ngày đang diễn ra.
-     *
-     * Frontend gọi lại với GPS mới khi cần tính lại đường.
-     */
+    // =====================================================
+    // 3. LẤY TUYẾN ĐƯỜNG ĐẾN ĐỊA ĐIỂM TIẾP THEO
+    // =====================================================
+
     @Transactional(readOnly = true)
     public TripNavigationDtos.NextRouteResponse getNextRoute(
             Long userId,
@@ -108,169 +111,442 @@ public class TripNavigationService {
             double fromLat,
             double fromLng,
             Double accuracyMeters,
-            String vehicle) {
+            String vehicle
+    ) {
 
-        validateCoordinates(fromLat, fromLng, "GPS hiện tại");
-        String normalizedVehicle = normalizeVehicle(vehicle);
+        // Kiểm tra tọa độ GPS hiện tại.
+        if (!isValidCoordinates(fromLat, fromLng)) {
 
-        // 1. Kiểm tra chủ sở hữu Travel Plan.
-        TravelPlan plan = planRepository
-                .findByPlanIdAndUserUserId(planId, userId)
-                .orElseThrow(() ->
-                        notFound("Không tìm thấy kế hoạch du lịch"));
-
-        if (!IN_PROGRESS.equals(plan.getStatus())) {
-            throw conflict(
-                    "Chuyến đi chưa bắt đầu hoặc không còn đang diễn ra");
+            throw badRequest(
+                    "GPS hiện tại không có tọa độ hợp lệ"
+            );
         }
 
-        // 2. Lấy lịch trình ACTIVE.
+        // Kiểm tra độ chính xác GPS.
+        if (accuracyMeters != null
+                && (
+                !Double.isFinite(accuracyMeters)
+                        || accuracyMeters < 0
+                        || accuracyMeters > 1_000_000
+        )) {
+
+            throw badRequest(
+                    "Sai số GPS không hợp lệ"
+            );
+        }
+
+        // Chuẩn hóa phương tiện.
+        String mode = normalizeVehicle(vehicle);
+
+        // Kiểm tra quyền sở hữu kế hoạch du lịch.
+        TravelPlan plan = planRepository
+                .findByPlanIdAndUserUserId(
+                        planId,
+                        userId
+                )
+                .orElseThrow(() ->
+                        notFound(
+                                "Không tìm thấy kế hoạch du lịch"
+                        )
+                );
+
+        // Chuyến đi phải đang diễn ra.
+        if (!IN_PROGRESS.equals(plan.getStatus())) {
+
+            throw conflict(
+                    "Chuyến đi chưa bắt đầu hoặc không còn đang diễn ra"
+            );
+        }
+
+        // Lấy phiên bản lịch trình ACTIVE mới nhất.
         Itinerary itinerary = itineraryRepository
                 .findFirstByPlanPlanIdAndStatusOrderByVersionNumberDesc(
-                        planId, ACTIVE)
+                        planId,
+                        ACTIVE
+                )
                 .orElseThrow(() ->
-                        notFound("Kế hoạch chưa có lịch trình ACTIVE"));
+                        notFound(
+                                "Kế hoạch chưa có lịch trình ACTIVE"
+                        )
+                );
 
-        // 3. Xác định ngày đang xem.
+        Long itineraryId = itinerary.getItineraryId();
+
+        // Xác định ngày đang thực hiện.
         ItineraryDay day = findDay(
-                itinerary.getItineraryId(), dayNumber);
+                itineraryId,
+                dayNumber
+        );
 
-        // 4. Kiểm tra tiến độ toàn chuyến.
-        TripProgress progress = tripProgressRepository
-                .findByItineraryItineraryId(itinerary.getItineraryId())
-                .orElseThrow(() ->
-                        conflict("Bạn chưa bắt đầu chuyến đi"));
+        // Kiểm tra tiến độ chuyến đi và tiến độ ngày.
+        Long progressId = requireRunningDay(
+                itineraryId,
+                day.getDayId()
+        );
 
-        if (!IN_PROGRESS.equals(progress.getStatus())) {
-            throw conflict(
-                    "Chuyến đi không ở trạng thái đang diễn ra");
-        }
+        // Chọn hoạt động hợp lệ tiếp theo.
+        ItineraryItem next = nextStop(
+                progressId,
+                day.getDayId()
+        );
 
-        // 5. Ngày này phải được bắt đầu.
-        TripDayProgress dayProgress = dayProgressRepository
-                .findByProgressProgressIdAndDayDayId(
-                        progress.getProgressId(), day.getDayId())
-                .orElseThrow(() ->
-                        conflict("Bạn chưa bắt đầu ngày này"));
+        Place destination = next.getPlace();
 
-        if (!IN_PROGRESS.equals(dayProgress.getStatus())) {
-            throw conflict(
-                    "Ngày này không ở trạng thái đang diễn ra");
-        }
-
-        // 6. Lấy các địa điểm theo itemOrder.
-        List<ItineraryItem> items =
-                itemRepository.findOrderedByDayId(day.getDayId());
-
-        if (items.isEmpty()) {
-            throw conflict(
-                    "Ngày này không có địa điểm để chỉ đường; "
-                            + "bạn có thể hoàn thành ngày");
-        }
-
-        // 7. Lấy trạng thái thực tế từng địa điểm.
-        // Hoạt động chưa có ActivityProgress được coi là PENDING.
-        Map<Long, String> statuses = activityProgressRepository
-                .findOrderedByProgressIdAndDayId(
-                        progress.getProgressId(), day.getDayId())
-                .stream()
-                .collect(Collectors.toMap(
-                        ap -> ap.getItem().getItemId(),
-                        ActivityProgress::getStatus,
-                        (first, second) -> second));
-
-        // 8. Tìm địa điểm PENDING đầu tiên.
-        ItineraryItem nextItem = items.stream()
-                .filter(item ->
-                        PENDING.equals(
-                                statuses.getOrDefault(
-                                        item.getItemId(), PENDING)))
-                .findFirst()
-                .orElseThrow(() ->
-                        conflict(
-                                "Đã xử lý tất cả địa điểm; "
-                                        + "hãy hoàn thành ngày tham quan"));
-
-        // 9. Lấy tọa độ điểm đến.
-        Place destination = nextItem.getPlace();
-
-        Double toLat = destination.getLatitude();
-        Double toLng = destination.getLongitude();
-
-        if (toLat == null
-                || toLng == null
-                || !isValidCoordinates(toLat, toLng)) {
+        // Giữ đúng điểm được chọn.
+        // Thiếu tọa độ thì báo lỗi để người dùng quyết định.
+        if (destination == null
+                || !isValidCoordinates(
+                destination.getLatitude(),
+                destination.getLongitude()
+        )) {
 
             throw new ApiException(
                     HttpStatus.UNPROCESSABLE_ENTITY,
-                    "Địa điểm tiếp theo chưa có tọa độ hợp lệ để chỉ đường");
+                    "Địa điểm tiếp theo chưa có tọa độ hợp lệ để chỉ đường"
+            );
         }
 
-        // 10. Kiểm tra GPS có hợp lý so với điểm đến không.
-        double straightLine = GeoDistance.meters(
-                fromLat, fromLng, toLat, toLng);
+        double toLat = destination.getLatitude();
 
-        if (straightLine > MAX_NAVIGATION_METERS) {
+        double toLng = destination.getLongitude();
+
+        // Tính khoảng cách đường chim bay.
+        double meters = GeoDistance.meters(
+                fromLat,
+                fromLng,
+                toLat,
+                toLng
+        );
+
+        // Kiểm tra GPS quá xa điểm đến.
+        if (meters > MAX_NAVIGATION_METERS) {
+
             throw new ApiException(
                     HttpStatus.UNPROCESSABLE_ENTITY,
                     "Vị trí GPS hiện tại cách địa điểm khoảng "
-                            + Math.round(straightLine / 1000)
+                            + Math.round(meters / 1000)
                             + " km nên có vẻ không đúng. "
-                            + "Hãy kiểm tra lại định vị hoặc chọn vị trí xuất phát trên bản đồ");
+                            + "Hãy kiểm tra lại định vị hoặc chọn vị trí xuất phát trên bản đồ"
+            );
         }
 
-        boolean arrived = isArrived(straightLine, accuracyMeters);
-        boolean lowAccuracy = accuracyMeters != null
-                && accuracyMeters > LOW_ACCURACY_METERS;
+        // Kiểm tra người dùng đã đến nơi hay chưa.
+        boolean arrived = isArrived(
+                meters,
+                accuracyMeters
+        );
 
-        // 11. Đã đến nơi thì không cần gọi Goong nữa.
-        // Gọi Goong lúc này không có ích (đoạn quá ngắn) và có thể báo
-        // "không có đường" đúng lúc Traveller sắp xác nhận đã đến.
+        boolean lowAccuracy =
+                accuracyMeters != null
+                        && accuracyMeters > LOW_ACCURACY_METERS;
+
+        // GPS chỉ gợi ý đã đến.
+        // Người dùng vẫn tự xác nhận hoàn thành.
+        //
+        // Nếu đã đến nơi thì không gọi Goong Directions.
         RouteResponse route = arrived
-                ? arrivedRoute(straightLine)
-                : mapService.directions(
-                        fromLat,
-                        fromLng,
-                        toLat,
-                        toLng,
-                        normalizedVehicle);
 
-        // 12. Trả điểm đến và tuyến đường cho Frontend.
+                ? arrivedRoute(meters)
+
+                : mapService.directions(
+                fromLat,
+                fromLng,
+                toLat,
+                toLng,
+                mode
+        );
+
+        // Trả thông tin tuyến đường cho Frontend.
         return new TripNavigationDtos.NextRouteResponse(
                 plan.getPlanId(),
-                itinerary.getItineraryId(),
+                itineraryId,
+
                 day.getDayId(),
                 day.getDayNumber(),
-                nextItem.getItemId(),
-                nextItem.getItemOrder(),
+
+                next.getItemId(),
+                next.getItemOrder(),
+
                 destination.getPlaceId(),
                 destination.getName(),
                 destination.getAddress(),
+
                 toLat,
                 toLng,
-                normalizedVehicle,
+
+                mode,
                 route,
-                Math.round(straightLine),
+
+                Math.round(meters),
+
                 arrived,
-                lowAccuracy);
+                lowAccuracy
+        );
     }
 
-    /**
-     * GPS nằm trong bán kính đến nơi. Bán kính theo sai số GPS để GPS yếu
-     * không làm "chưa bao giờ đến", nhưng không quá 100 m để không báo đến sớm.
-     */
-    static boolean isArrived(double straightLineMeters, Double accuracyMeters) {
+    // =====================================================
+    // 4. TÌM NGÀY TRONG LỊCH TRÌNH
+    // =====================================================
+
+    private ItineraryDay findDay(
+            Long itineraryId,
+            Integer dayNumber
+    ) {
+        if (dayNumber == null || dayNumber < 1) {
+
+            throw badRequest(
+                    "Số ngày không hợp lệ"
+            );
+        }
+
+        return dayRepository
+                .findByItineraryItineraryIdOrderByDayNumberAsc(
+                        itineraryId
+                )
+                .stream()
+                .filter(day ->
+                        Objects.equals(
+                                day.getDayNumber(),
+                                dayNumber
+                        )
+                )
+                .findFirst()
+                .orElseThrow(() ->
+                        notFound(
+                                "Không tìm thấy ngày trong lịch trình"
+                        )
+                );
+    }
+
+    // =====================================================
+    // 5. KIỂM TRA TIẾN ĐỘ CHUYẾN ĐI VÀ NGÀY
+    // =====================================================
+
+    private Long requireRunningDay(
+            Long itineraryId,
+            Long dayId
+    ) {
+        TripProgress progress = tripProgressRepository
+                .findByItineraryItineraryId(
+                        itineraryId
+                )
+                .orElseThrow(() ->
+                        conflict(
+                                "Bạn chưa bắt đầu chuyến đi"
+                        )
+                );
+
+        // Kiểm tra trạng thái toàn chuyến.
+        if (!IN_PROGRESS.equals(progress.getStatus())
+                || progress.getCompletedAt() != null) {
+
+            throw conflict(
+                    "Chuyến đi không ở trạng thái đang diễn ra"
+            );
+        }
+
+        TripDayProgress dayProgress = dayProgressRepository
+                .findByProgressProgressIdAndDayDayId(
+                        progress.getProgressId(),
+                        dayId
+                )
+                .orElseThrow(() ->
+                        conflict(
+                                "Bạn chưa bắt đầu ngày này"
+                        )
+                );
+
+        // Kiểm tra trạng thái ngày hiện tại.
+        if (!IN_PROGRESS.equals(dayProgress.getStatus())
+                || dayProgress.getCompletedAt() != null) {
+
+            throw conflict(
+                    "Ngày này không ở trạng thái đang diễn ra"
+            );
+        }
+
+        return progress.getProgressId();
+    }
+
+    // =====================================================
+    // 6. KIỂM TRA HOẠT ĐỘNG CÓ ĐỦ ĐIỀU KIỆN CHỈ ĐƯỜNG
+    // =====================================================
+
+    // Dùng chung với phần tiến độ chuyến đi.
+    //
+    // Một hoạt động được đưa vào tuyến đường khi:
+    // - Vẫn thuộc kế hoạch.
+    // - Có giờ bắt đầu.
+    // - Có giờ kết thúc.
+    // - Giờ kết thúc sau giờ bắt đầu.
+    //
+    // Điểm chờ xếp giờ vẫn được giữ trong lịch trình.
+
+    static boolean isScheduledStop(
+            ItineraryItem item
+    ) {
+        return item != null
+
+                && PLANNED.equals(
+                item.getStatus()
+        )
+
+                && item.getStartTime() != null
+
+                && item.getEndTime() != null
+
+                && item.getEndTime().isAfter(
+                item.getStartTime()
+        );
+    }
+
+    // =====================================================
+    // 7. LẤY DANH SÁCH HOẠT ĐỘNG ĐÃ XỬ LÝ
+    // =====================================================
+
+    // Một địa điểm có thể được ghé nhiều lần.
+    // Mỗi lần ghé có itemId riêng.
+
+    static Set<Long> handledItemIds(
+            List<ActivityProgress> activities
+    ) {
+        return activities.stream()
+
+                .filter(a ->
+                        "COMPLETED".equals(
+                                a.getStatus()
+                        )
+
+                                || "SKIPPED".equals(
+                                a.getStatus()
+                        )
+                )
+
+                .map(a ->
+                        a.getItem().getItemId()
+                )
+
+                .collect(Collectors.toSet());
+    }
+
+    // =====================================================
+    // 8. XÁC ĐỊNH ĐỊA ĐIỂM TIẾP THEO
+    // =====================================================
+
+    private ItineraryItem nextStop(
+            Long progressId,
+            Long dayId
+    ) {
+        // Lấy toàn bộ hoạt động của ngày.
+        List<ItineraryItem> items =
+                itemRepository.findOrderedByDayId(
+                        dayId
+                );
+
+        // Ngày không có địa điểm.
+        if (items.isEmpty()) {
+
+            throw conflict(
+                    "Ngày này không có địa điểm để chỉ đường; "
+                            + "bạn có thể hoàn thành ngày"
+            );
+        }
+
+        // Lấy những hoạt động đã hoàn thành hoặc bỏ qua.
+        Set<Long> handled = handledItemIds(
+                activityProgressRepository
+                        .findOrderedByProgressIdAndDayId(
+                                progressId,
+                                dayId
+                        )
+        );
+
+        // Chỉ chọn hoạt động đã được xếp giờ
+        // và chưa hoàn thành hoặc bỏ qua.
+        //
+        // Ưu tiên thứ tự người dùng đã sắp xếp,
+        // kể cả sau khi kéo thả.
+
+        return items.stream()
+
+                .filter(
+                        TripNavigationService::isScheduledStop
+                )
+
+                .filter(item ->
+                        !handled.contains(
+                                item.getItemId()
+                        )
+                )
+
+                .min(
+                        Comparator.comparing(
+                                ItineraryItem::getItemOrder
+                        ).thenComparing(
+                                ItineraryItem::getItemId
+                        )
+                )
+
+                .orElseThrow(() -> {
+
+                    boolean waiting = items.stream()
+                            .anyMatch(item ->
+
+                                    PLANNED.equals(
+                                            item.getStatus()
+                                    )
+
+                                            && !handled.contains(
+                                            item.getItemId()
+                                    )
+                            );
+
+                    return waiting
+
+                            ? conflict(
+                            "Không còn địa điểm đã xếp giờ để chỉ đường"
+                    )
+
+                            : conflict(
+                            "Đã xử lý tất cả địa điểm; "
+                                    + "hãy hoàn thành ngày tham quan"
+                    );
+                });
+    }
+
+    // =====================================================
+    // 9. KIỂM TRA NGƯỜI DÙNG ĐÃ ĐẾN NƠI
+    // =====================================================
+
+    static boolean isArrived(
+            double straightLineMeters,
+            Double accuracyMeters
+    ) {
         double radius = accuracyMeters == null
+
                 ? ARRIVAL_MIN_METERS
+
                 : Math.min(
-                        ARRIVAL_MAX_METERS,
-                        Math.max(ARRIVAL_MIN_METERS, accuracyMeters));
+                ARRIVAL_MAX_METERS,
+                Math.max(
+                        ARRIVAL_MIN_METERS,
+                        accuracyMeters
+                )
+        );
 
         return straightLineMeters <= radius;
     }
 
-    private static RouteResponse arrivedRoute(double straightLineMeters) {
-        long meters = Math.round(straightLineMeters);
+    // =====================================================
+    // 10. TẠO RESPONSE KHI ĐÃ ĐẾN ĐỊA ĐIỂM
+    // =====================================================
+
+    private static RouteResponse arrivedRoute(
+            double straightLineMeters
+    ) {
+        long meters = Math.round(
+                straightLineMeters
+        );
 
         return new RouteResponse(
                 meters,
@@ -278,84 +554,84 @@ public class TripNavigationService {
                 meters + " m",
                 "0 phút",
                 "",
-                List.of());
+                List.of()
+        );
     }
 
-    /**
-     * Tìm ngày thuộc lịch trình theo dayNumber.
-     */
-    private ItineraryDay findDay(
-            Long itineraryId,
-            Integer dayNumber) {
+    // =====================================================
+    // 11. CHUẨN HÓA PHƯƠNG TIỆN
+    // =====================================================
 
-        if (dayNumber == null || dayNumber < 1) {
-            throw new ApiException(
-                    HttpStatus.BAD_REQUEST,
-                    "Số ngày không hợp lệ");
-        }
+    private static String normalizeVehicle(
+            String vehicle
+    ) {
+        String value = vehicle == null
+                || vehicle.isBlank()
 
-        return dayRepository
-                .findByItineraryItineraryIdOrderByDayNumberAsc(
-                        itineraryId)
-                .stream()
-                .filter(day ->
-                        Objects.equals(
-                                day.getDayNumber(), dayNumber))
-                .findFirst()
-                .orElseThrow(() ->
-                        notFound("Không tìm thấy ngày trong lịch trình"));
-    }
-
-    /**
-     * Kiểm tra phương tiện theo các giá trị Goong hỗ trợ.
-     */
-    private static String normalizeVehicle(String vehicle) {
-
-        String value = vehicle == null || vehicle.isBlank()
                 ? "car"
-                : vehicle.trim().toLowerCase(Locale.ROOT);
+
+                : vehicle.trim()
+                .toLowerCase(Locale.ROOT);
 
         if (!VEHICLES.contains(value)) {
-            throw new ApiException(
-                    HttpStatus.BAD_REQUEST,
-                    "Phương tiện phải là car, bike, taxi, truck hoặc hd");
+
+            throw badRequest(
+                    "Phương tiện phải là car, bike, taxi, truck hoặc hd"
+            );
         }
 
         return value;
     }
 
-    /**
-     * Kiểm tra GPS từ Frontend.
-     */
-    private static void validateCoordinates(
-            double latitude,
-            double longitude,
-            String label) {
-
-        if (!isValidCoordinates(latitude, longitude)) {
-            throw new ApiException(
-                    HttpStatus.BAD_REQUEST,
-                    label + " không có tọa độ hợp lệ");
-        }
-    }
+    // =====================================================
+    // 12. KIỂM TRA TỌA ĐỘ
+    // =====================================================
 
     private static boolean isValidCoordinates(
-            double latitude,
-            double longitude) {
+            Double latitude,
+            Double longitude
+    ) {
+        return latitude != null
 
-        return Double.isFinite(latitude)
+                && longitude != null
+
+                && Double.isFinite(latitude)
+
                 && Double.isFinite(longitude)
-                && latitude >= -90.0
-                && latitude <= 90.0
-                && longitude >= -180.0
-                && longitude <= 180.0;
+
+                && Math.abs(latitude) <= 90.0
+
+                && Math.abs(longitude) <= 180.0;
     }
 
-    private static ApiException notFound(String message) {
-        return new ApiException(HttpStatus.NOT_FOUND, message);
+    // =====================================================
+    // 13. XỬ LÝ NGOẠI LỆ
+    // =====================================================
+
+    private static ApiException badRequest(
+            String message
+    ) {
+        return new ApiException(
+                HttpStatus.BAD_REQUEST,
+                message
+        );
     }
 
-    private static ApiException conflict(String message) {
-        return new ApiException(HttpStatus.CONFLICT, message);
+    private static ApiException notFound(
+            String message
+    ) {
+        return new ApiException(
+                HttpStatus.NOT_FOUND,
+                message
+        );
+    }
+
+    private static ApiException conflict(
+            String message
+    ) {
+        return new ApiException(
+                HttpStatus.CONFLICT,
+                message
+        );
     }
 }

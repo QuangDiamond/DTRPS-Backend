@@ -1,352 +1,818 @@
 package com.dtrps.modules.maps.service;
 
 import com.dtrps.exception.ApiException;
-import com.dtrps.modules.maps.dto.AddressSuggestion;
-import com.dtrps.modules.maps.dto.GeoLocation;
-import com.dtrps.modules.maps.dto.NearbyPlace;
-import com.dtrps.modules.maps.dto.RouteResponse;
-import com.dtrps.modules.maps.dto.RouteStep;
+import com.dtrps.modules.maps.dto.*;
 import com.fasterxml.jackson.databind.JsonNode;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import org.springframework.http.HttpStatus;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Ticker;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
-/**
- * Address search, geocoding and directions through Goong. Results are trimmed to what the clients
- * use, so a change in Goong's payload stays inside this class.
- */
+import java.time.Duration;
+import java.util.*;
+
+import static org.springframework.http.HttpStatus.*;
+
 @Service
 public class MapService {
-  private static final int SUGGESTION_LIMIT = 6;
-  private static final int NEARBY_LIMIT = 5;
-  private static final String PLACE_NOT_FOUND = "Không tìm thấy địa điểm trên bản đồ";
-  private static final String ADDRESS_NOT_FOUND = "Không tìm thấy địa chỉ cho vị trí này";
-  private static final String NO_ROUTE = "Không tìm được đường đi giữa hai điểm";
 
-  private final GoongGateway goong;
+    private static final String AUTO = "/Place/AutoComplete";
+    private static final String DETAIL = "/Place/Detail";
+    private static final String REVERSE = "/Geocode";
+    private static final String DIRECTION = "/Direction";
 
-  public MapService(GoongGateway goong) {
-    this.goong = goong;
-  }
+    private static final int NEARBY_LIMIT = 5;
 
-  /** Suggestions for what the user typed; {@code near} (lat,lng) ranks nearby results first. */
-  public List<AddressSuggestion> autocomplete(String input, Double latitude, Double longitude) {
-    Map<String, String> params = new LinkedHashMap<>();
-    params.put("input", input.trim());
-    params.put("limit", String.valueOf(SUGGESTION_LIMIT));
-    if (latitude != null && longitude != null) {
-      params.put("location", point(latitude, longitude));
+    private static final Set<String> VEHICLES = Set.of(
+            "car",
+            "bike",
+            "taxi",
+            "truck",
+            "hd"
+    );
+
+    private static final Set<String> LIMITS = Set.of(
+            "OVER_RATE_LIMIT",
+            "OVER_QUERY_LIMIT",
+            "OVER_DAILY_LIMIT",
+            "RESOURCE_EXHAUSTED",
+            "TOO_MANY_REQUESTS",
+            "429"
+    );
+
+    private record RouteKey(
+            String origin,
+            String destination,
+            String vehicle
+    ) {}
+
+    private final GoongGateway goong;
+
+    private final Cache<RouteKey, RouteResponse> routes;
+
+    private final Cache<String, GeoLocation> places;
+
+    private final Cache<String, GeoLocation> addresses;
+
+    private final Cache<Map<String, String>, List<AddressSuggestion>> suggestions;
+
+    private final Cache<String, Boolean> rateLimits;
+
+    private final Cache<String, Boolean> gatewayErrors;
+
+    @Autowired
+    public MapService(GoongGateway goong) {
+        this(goong, Ticker.systemTicker());
     }
-    List<AddressSuggestion> suggestions = new ArrayList<>();
-    for (JsonNode prediction : goong.get("/Place/AutoComplete", params).path("predictions")) {
-      JsonNode format = prediction.path("structured_formatting");
-      String description = prediction.path("description").asText("");
-      suggestions.add(
-          new AddressSuggestion(
-              prediction.path("place_id").asText(),
-              format.path("main_text").asText(description),
-              format.path("secondary_text").asText(""),
-              description));
+
+    MapService(GoongGateway goong, Ticker clock) {
+        this.goong = goong;
+
+        // Cache tối đa 256 tuyến đường trong 60 giây.
+        routes = cache(clock, 256, 60);
+
+        // Cache tối đa 2.000 địa điểm trong 10 phút.
+        places = cache(clock, 2000, 600);
+
+        // Cache địa chỉ theo tọa độ trong 60 giây.
+        addresses = cache(clock, 512, 60);
+
+        // Cache kết quả tìm kiếm trong 30 giây.
+        suggestions = cache(clock, 512, 30);
+
+        // Tạm dừng endpoint bị giới hạn trong 30 giây.
+        rateLimits = cache(clock, 4, 30);
+
+        // Tạm dừng endpoint gặp lỗi gateway trong 5 giây.
+        gatewayErrors = cache(clock, 4, 5);
     }
-    return suggestions;
-  }
 
-  /** Coordinates and address of a search result. */
-  public GeoLocation place(String placeId) {
-    JsonNode result = goong.get("/Place/Detail", Map.of("place_id", placeId)).path("result");
-    if (result.isMissingNode() || result.path("geometry").path("location").isMissingNode()) {
-      throw new ApiException(HttpStatus.NOT_FOUND, PLACE_NOT_FOUND);
+    private static <K, V> Cache<K, V> cache(
+            Ticker clock,
+            int size,
+            int seconds) {
+
+        return Caffeine.newBuilder()
+                .ticker(clock)
+                .maximumSize(size)
+                .expireAfterWrite(Duration.ofSeconds(seconds))
+                .build();
     }
-    return location(result, placeId);
-  }
 
-  /** The address at a point (the closest match Goong knows). */
-  public GeoLocation reverse(double latitude, double longitude) {
-    JsonNode results =
-        goong.get("/Geocode", Map.of("latlng", point(latitude, longitude))).path("results");
-    if (!results.isArray() || results.isEmpty()) {
-      throw new ApiException(HttpStatus.NOT_FOUND, ADDRESS_NOT_FOUND);
-    }
-    GeoLocation found = location(results.get(0), null);
-    // Keep the exact point the user chose, only the address comes from Goong
-    return new GeoLocation(found.placeId(), found.name(), found.address(), latitude, longitude);
-  }
+    // =========================================================
+    // 1. TÌM KIẾM ĐỊA CHỈ
+    // =========================================================
 
-  /** Tìm các địa điểm tiện ích (cây xăng, ATM, quán ăn...) gần vị trí hiện tại qua Goong. */
-  public List<NearbyPlace> nearby(
-      double latitude, double longitude, String keyword, int radiusKm) {
-    Map<String, String> params = new LinkedHashMap<>();
-    params.put("input", keyword.trim());
-    params.put("location", point(latitude, longitude));
-    params.put("radius", String.valueOf(radiusKm));
-    params.put("limit", String.valueOf(NEARBY_LIMIT));
-    params.put("more_compound", "true");
+    public List<AddressSuggestion> autocomplete(
+            String input,
+            Double latitude,
+            Double longitude) {
 
-    JsonNode predictions = goong.get("/Place/AutoComplete", params).path("predictions");
-    List<NearbyPlace> results = new ArrayList<>();
-    for (JsonNode prediction : predictions) {
-      if (results.size() >= NEARBY_LIMIT) {
-        break;
-      }
-      String placeId = prediction.path("place_id").asText("");
-      if (placeId.isBlank()) {
-        continue;
-      }
-      try {
-        GeoLocation detail = place(placeId);
-        long meters =
-            Math.round(GeoDistance.meters(latitude, longitude, detail.latitude(), detail.longitude()));
-        // Lọc bớt kết quả ở quá xa ngoài bán kính yêu cầu (cộng thêm biên độ nhỏ cho Goong)
-        if (meters > radiusKm * 1500L) {
-          continue;
+        Map<String, String> params = new HashMap<>();
+
+        params.put("input", keyword(input));
+        params.put("limit", "6");
+
+        if (latitude != null && longitude != null) {
+            params.put(
+                    "location",
+                    point(latitude, longitude)
+            );
         }
-        String name =
-            detail.name() != null && !detail.name().isBlank()
-                ? detail.name()
-                : prediction.path("structured_formatting").path("main_text").asText(detail.address());
-        results.add(
-            new NearbyPlace(
-                placeId, name, detail.address(), detail.latitude(), detail.longitude(), meters));
-      } catch (ApiException ignored) {
-        // Bỏ qua 1 điểm lỗi chi tiết để không làm hỏng cả danh sách lân cận
-      }
-    }
-    results.sort(Comparator.comparingLong(NearbyPlace::distanceMeters));
-    return results;
-  }
 
-  /** Best route (+ alternative routes); Goong v1 chỉ trả 1 tuyến nên BE tự sinh thêm tuyến thay thế bằng waypoint lệch hai bên. */
-  public RouteResponse directions(
-      double fromLatitude,
-      double fromLongitude,
-      double toLatitude,
-      double toLongitude,
-      String vehicle) {
-    String normalizedVehicle = vehicle.toLowerCase(Locale.ROOT);
-    Map<String, String> params = new LinkedHashMap<>();
-    params.put("origin", point(fromLatitude, fromLongitude));
-    params.put("destination", point(toLatitude, toLongitude));
-    params.put("vehicle", normalizedVehicle);
-    params.put("alternatives", "true");
-    JsonNode routes = goong.get("/Direction", params).path("routes");
-    if (!routes.isArray() || routes.isEmpty()) {
-      throw new ApiException(HttpStatus.NOT_FOUND, NO_ROUTE);
+        return suggestions.get(
+                Map.copyOf(params),
+                this::loadSuggestions
+        );
     }
-    RouteResponse primary = parseRoute(routes.get(0), List.of());
-    List<RouteResponse> alternatives = new ArrayList<>();
-    for (int i = 1; i < routes.size(); i++) {
-      alternatives.add(parseRoute(routes.get(i), List.of()));
-    }
-    // Goong /Direction hiện chỉ trả 1 route → tự tính thêm tối đa 2 tuyến thay thế qua waypoint lệch trái/phải
-    if (alternatives.isEmpty() && primary.distanceMeters() >= 2_000) {
-      alternatives.addAll(
-          buildWaypointAlternatives(
-              fromLatitude, fromLongitude, toLatitude, toLongitude, normalizedVehicle, primary));
-    }
-    return new RouteResponse(
-        primary.distanceMeters(),
-        primary.durationSeconds(),
-        primary.distanceText(),
-        primary.durationText(),
-        primary.polyline(),
-        primary.steps(),
-        alternatives);
-  }
 
-  /**
-   * Tạo tối đa 2 tuyến thay thế bằng cách đi qua 1 điểm trung gian lệch vuông góc sang trái/phải
-   * đoạn thẳng nối điểm đầu – điểm cuối (~12% khoảng cách, kẹp trong 0.6 km – 12 km).
-   */
-  private List<RouteResponse> buildWaypointAlternatives(
-      double fromLat,
-      double fromLng,
-      double toLat,
-      double toLng,
-      String vehicle,
-      RouteResponse primary) {
-    double straightMeters = GeoDistance.meters(fromLat, fromLng, toLat, toLng);
-    if (straightMeters < 1_500) {
-      return List.of();
-    }
-    double offsetMeters = Math.max(600.0, Math.min(12_000.0, straightMeters * 0.12));
-    double midLat = (fromLat + toLat) / 2.0;
-    double midLng = (fromLng + toLng) / 2.0;
-    double cosLat = Math.max(0.2, Math.cos(Math.toRadians(midLat)));
-    // Vector đơn vị theo mét từ đầu tới cuối
-    double dy = (toLat - fromLat) * 111_320.0;
-    double dx = (toLng - fromLng) * 111_320.0 * cosLat;
-    double len = Math.hypot(dx, dy);
-    if (len < 1.0) {
-      return List.of();
-    }
-    // Vector vuông góc chuẩn hóa
-    double perpX = -dy / len;
-    double perpY = dx / len;
+    private List<AddressSuggestion> loadSuggestions(
+            Map<String, String> params) {
 
-    List<RouteResponse> results = new ArrayList<>();
-    for (int side : new int[] {1, -1}) {
-      double viaLat = midLat + (side * perpY * offsetMeters) / 111_320.0;
-      double viaLng = midLng + (side * perpX * offsetMeters) / (111_320.0 * cosLat);
-      try {
-        Map<String, String> altParams = new LinkedHashMap<>();
-        altParams.put("origin", point(fromLat, fromLng));
-        altParams.put("destination", point(viaLat, viaLng) + ";" + point(toLat, toLng));
-        altParams.put("vehicle", vehicle);
-        JsonNode altRoutes = goong.get("/Direction", altParams).path("routes");
-        if (!altRoutes.isArray() || altRoutes.isEmpty()) {
-          continue;
+        JsonNode body = request(AUTO, params);
+
+        JsonNode predictions = body.path("predictions");
+
+        if (!predictions.isArray()) {
+            if (noResults(body)) {
+                return List.of();
+            }
+
+            throw unavailable();
         }
-        RouteResponse candidate = parseRoute(altRoutes.get(0), List.of());
-        if (isDistinctReasonableAlternative(candidate, primary, results)) {
-          results.add(candidate);
+
+        int limit = Integer.parseInt(params.get("limit"));
+
+        Set<String> ids = new HashSet<>();
+
+        List<AddressSuggestion> result = new ArrayList<>();
+
+        for (JsonNode p : predictions) {
+            String id = p.path("place_id")
+                    .asText("")
+                    .trim();
+
+            // Loại bỏ địa điểm thiếu ID hoặc trùng ID.
+            if (id.isEmpty() || !ids.add(id)) {
+                continue;
+            }
+
+            JsonNode format = p.path("structured_formatting");
+
+            String description = p.path("description")
+                    .asText("");
+
+            result.add(
+                    new AddressSuggestion(
+                            id,
+                            format.path("main_text")
+                                    .asText(description),
+                            format.path("secondary_text")
+                                    .asText(""),
+                            description
+                    )
+            );
+
+            if (result.size() == limit) {
+                break;
+            }
         }
-      } catch (ApiException ignored) {
-        // Nếu 1 hướng bị sông/biển không có đường thì bỏ qua hướng đó
-      }
-    }
-    results.sort(Comparator.comparingLong(RouteResponse::durationSeconds));
-    return results;
-  }
 
-  private static boolean isDistinctReasonableAlternative(
-      RouteResponse candidate, RouteResponse primary, List<RouteResponse> existing) {
-    if (candidate.polyline() == null || candidate.polyline().isBlank()) {
-      return false;
+        return List.copyOf(result);
     }
-    // Không nhận tuyến vòng quá xa (> 1.55x tuyến chính)
-    if (candidate.distanceMeters() > primary.distanceMeters() * 1.55) {
-      return false;
-    }
-    if (candidate.polyline().equals(primary.polyline())) {
-      return false;
-    }
-    // Khác biệt tối thiểu ~2% quãng đường hoặc thời gian để tránh trùng tuyến
-    boolean differsFromPrimary =
-        Math.abs(candidate.distanceMeters() - primary.distanceMeters())
-                >= Math.max(200, primary.distanceMeters() * 0.02)
-            || Math.abs(candidate.durationSeconds() - primary.durationSeconds()) >= 60;
-    if (!differsFromPrimary) {
-      return false;
-    }
-    for (RouteResponse other : existing) {
-      if (candidate.polyline().equals(other.polyline())) {
-        return false;
-      }
-      if (Math.abs(candidate.distanceMeters() - other.distanceMeters()) < 250
-          && Math.abs(candidate.durationSeconds() - other.durationSeconds()) < 60) {
-        return false;
-      }
-    }
-    return true;
-  }
 
-  private static RouteResponse parseRoute(JsonNode route, List<RouteResponse> alternatives) {
-    long meters = 0;
-    long seconds = 0;
-    int legCount = 0;
-    List<RouteStep> steps = new ArrayList<>();
-    for (JsonNode leg : route.path("legs")) {
-      legCount++;
-      meters += leg.path("distance").path("value").asLong();
-      seconds += leg.path("duration").path("value").asLong();
-      for (JsonNode step : leg.path("steps")) {
-        RouteStep parsed = parseStep(step);
-        if (parsed != null) {
-          steps.add(parsed);
+    // =========================================================
+    // 2. LẤY CHI TIẾT ĐỊA ĐIỂM
+    // =========================================================
+
+    public GeoLocation place(String placeId) {
+        if (placeId == null || placeId.isBlank()) {
+            throw new ApiException(
+                    BAD_REQUEST,
+                    "Mã địa điểm không hợp lệ"
+            );
         }
-      }
+
+        return places.get(placeId.trim(), id -> {
+            JsonNode result = request(
+                    DETAIL,
+                    Map.of("place_id", id)
+            ).path("result");
+
+            JsonNode location = result
+                    .path("geometry")
+                    .path("location");
+
+            if (!validLocation(location)) {
+                throw new ApiException(
+                        NOT_FOUND,
+                        "Không tìm thấy địa điểm trên bản đồ"
+                );
+            }
+
+            return locationOf(
+                    result,
+                    id,
+                    location.path("lat").asDouble(),
+                    location.path("lng").asDouble()
+            );
+        });
     }
-    JsonNode firstLeg = route.path("legs").path(0);
-    String distanceText =
-        legCount > 1
-            ? formatDistanceVi(meters)
-            : firstLeg.path("distance").path("text").asText(formatDistanceVi(meters));
-    String durationText =
-        legCount > 1
-            ? formatDurationVi(seconds)
-            : firstLeg.path("duration").path("text").asText(formatDurationVi(seconds));
-    return new RouteResponse(
-        meters,
-        seconds,
-        distanceText,
-        durationText,
-        route.path("overview_polyline").path("points").asText(""),
-        steps,
-        alternatives);
-  }
 
-  private static String formatDistanceVi(long meters) {
-    if (meters >= 1000) {
-      return String.format(Locale.US, "%.1f km", meters / 1000.0);
+    // =========================================================
+    // 3. CHUYỂN TỌA ĐỘ THÀNH ĐỊA CHỈ
+    // =========================================================
+
+    public GeoLocation reverse(
+            double latitude,
+            double longitude) {
+
+        return addresses.get(
+                point(latitude, longitude),
+                key -> {
+                    JsonNode results = request(
+                            REVERSE,
+                            Map.of("latlng", key)
+                    ).path("results");
+
+                    if (!results.isArray()
+                            || !results.path(0).isObject()) {
+                        throw new ApiException(
+                                NOT_FOUND,
+                                "Không tìm thấy địa chỉ cho vị trí này"
+                        );
+                    }
+
+                    // Giữ đúng tọa độ người dùng chọn trên bản đồ.
+                    return locationOf(
+                            results.get(0),
+                            null,
+                            latitude,
+                            longitude
+                    );
+                }
+        );
     }
-    return meters + " m";
-  }
 
-  private static String formatDurationVi(long seconds) {
-    long totalMinutes = Math.max(1, Math.round(seconds / 60.0));
-    if (totalMinutes >= 60) {
-      long hours = totalMinutes / 60;
-      long mins = totalMinutes % 60;
-      return mins > 0 ? hours + " giờ " + mins + " phút" : hours + " giờ";
+    // =========================================================
+    // 4. TÌM TIỆN ÍCH GẦN VỊ TRÍ HIỆN TẠI
+    // =========================================================
+
+    public List<NearbyPlace> nearby(
+            double latitude,
+            double longitude,
+            String keyword,
+            int radiusKm) {
+
+        if (radiusKm < 1 || radiusKm > 30) {
+            throw new ApiException(
+                    BAD_REQUEST,
+                    "Bán kính phải từ 1 đến 30 km"
+            );
+        }
+
+        var params = Map.of(
+                "input", keyword(keyword),
+                "location", point(latitude, longitude),
+                "radius", String.valueOf(radiusKm),
+                "limit", String.valueOf(NEARBY_LIMIT),
+                "more_compound", "true"
+        );
+
+        List<NearbyPlace> result = new ArrayList<>();
+
+        // Tối đa 5 mã địa điểm khác nhau.
+        // Giới hạn cả khi có điểm quá xa hoặc thiếu dữ liệu.
+        for (var suggestion : suggestions.get(
+                params,
+                this::loadSuggestions
+        )) {
+            try {
+                GeoLocation detail = place(
+                        suggestion.placeId()
+                );
+
+                long meters = Math.round(
+                        GeoDistance.meters(
+                                latitude,
+                                longitude,
+                                detail.latitude(),
+                                detail.longitude()
+                        )
+                );
+
+                // Giữ biên độ bán kính như code cũ.
+                if (meters > radiusKm * 1500L) {
+                    continue;
+                }
+
+                String name = detail.name().isBlank()
+                        ? suggestion.title()
+                        : detail.name();
+
+                result.add(
+                        new NearbyPlace(
+                                suggestion.placeId(),
+                                name,
+                                detail.address(),
+                                detail.latitude(),
+                                detail.longitude(),
+                                meters
+                        )
+                );
+
+            } catch (ApiException e) {
+
+                // Một địa điểm không tồn tại thì tiếp tục tìm điểm khác.
+                if (e.getStatus() == NOT_FOUND) {
+                    continue;
+                }
+
+                // Không có kết quả nào thì trả lỗi cho Frontend.
+                if (result.isEmpty()) {
+                    throw e;
+                }
+
+                // Giữ những kết quả hợp lệ đã lấy được.
+                // Dừng gọi thêm khi dịch vụ gặp lỗi.
+                break;
+            }
+        }
+
+        result.sort(
+                Comparator.comparingLong(
+                        NearbyPlace::distanceMeters
+                )
+        );
+
+        return List.copyOf(result);
     }
-    return totalMinutes + " phút";
-  }
 
-  /** One Goong step, or null when it has no usable start/end point. */
-  private static RouteStep parseStep(JsonNode step) {
-    JsonNode start = step.path("start_location");
-    JsonNode end = step.path("end_location");
-    if (!start.hasNonNull("lat") || !start.hasNonNull("lng")
-        || !end.hasNonNull("lat") || !end.hasNonNull("lng")) {
-      return null;
+    // =========================================================
+    // 5. TÍNH TUYẾN ĐƯỜNG
+    // =========================================================
+
+    public RouteResponse directions(
+            double fromLatitude,
+            double fromLongitude,
+            double toLatitude,
+            double toLongitude,
+            String vehicle) {
+
+        String mode = vehicle == null || vehicle.isBlank()
+                ? "car"
+                : vehicle.trim().toLowerCase(Locale.ROOT);
+
+        if (!VEHICLES.contains(mode)) {
+            throw new ApiException(
+                    BAD_REQUEST,
+                    "Phương tiện phải là car, bike, taxi, truck hoặc hd"
+            );
+        }
+
+        String from = point(
+                fromLatitude,
+                fromLongitude
+        );
+
+        String to = point(
+                toLatitude,
+                toLongitude
+        );
+
+        // Hai điểm trùng tọa độ thì không cần gọi Goong.
+        if (from.equals(to)) {
+            return new RouteResponse(
+                    0,
+                    0,
+                    "0 m",
+                    "0 phút",
+                    "",
+                    List.of()
+            );
+        }
+
+        // Phân biệt A → B với B → A.
+        // Phân biệt các phương tiện khác nhau.
+        // Giữ nguyên độ chính xác GPS.
+        return routes.get(
+                new RouteKey(from, to, mode),
+                this::loadRoute
+        );
     }
-    return new RouteStep(
-        plainText(step.path("html_instructions").asText("")),
-        step.path("maneuver").asText(null),
-        step.path("distance").path("value").asLong(),
-        step.path("duration").path("value").asLong(),
-        step.path("distance").path("text").asText(null),
-        start.path("lat").asDouble(),
-        start.path("lng").asDouble(),
-        end.path("lat").asDouble(),
-        end.path("lng").asDouble());
-  }
 
-  /** Goong sends instructions as HTML ("Rẽ <b>phải</b> vào ..."); the clients show plain text. */
-  static String plainText(String html) {
-    if (html == null || html.isBlank()) {
-      return "";
+    private RouteResponse loadRoute(RouteKey key) {
+
+        // Một lần gọi cho cả tuyến chính
+        // và các tuyến thay thế do Goong trả về.
+        JsonNode body = request(
+                DIRECTION,
+                Map.of(
+                        "origin", key.origin(),
+                        "destination", key.destination(),
+                        "vehicle", key.vehicle(),
+                        "alternatives", "true"
+                )
+        );
+
+        JsonNode data = body.path("routes");
+
+        if (noResults(body)
+                || (data.isArray() && data.isEmpty())) {
+
+            throw new ApiException(
+                    NOT_FOUND,
+                    "Không tìm được đường đi giữa hai điểm"
+            );
+        }
+
+        if (!data.isArray()) {
+            throw unavailable();
+        }
+
+        List<RouteResponse> valid = new ArrayList<>();
+
+        Set<String> seen = new HashSet<>();
+
+        for (JsonNode node : data) {
+            String line = node
+                    .path("overview_polyline")
+                    .path("points")
+                    .asText("");
+
+            // Loại bỏ tuyến thiếu geometry hoặc bị trùng.
+            if (line.isBlank() || seen.contains(line)) {
+                continue;
+            }
+
+            RouteResponse route = parseRoute(node, line);
+
+            if (route != null) {
+                seen.add(line);
+                valid.add(route);
+            }
+        }
+
+        if (valid.isEmpty()) {
+            throw unavailable();
+        }
+
+        RouteResponse main = valid.removeFirst();
+
+        // Goong chỉ trả một tuyến hợp lệ.
+        if (valid.isEmpty()) {
+            return main;
+        }
+
+        // Giữ các tuyến thay thế hợp lệ.
+        return new RouteResponse(
+                main.distanceMeters(),
+                main.durationSeconds(),
+                main.distanceText(),
+                main.durationText(),
+                main.polyline(),
+                main.steps(),
+                List.copyOf(valid)
+        );
     }
-    return html
-        .replaceAll("(?i)<(div|br|p)[^>]*>", " ")
-        .replaceAll("<[^>]+>", "")
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replaceAll("\\s+", " ")
-        .trim();
-  }
 
-  private static GeoLocation location(JsonNode node, String fallbackPlaceId) {
-    JsonNode point = node.path("geometry").path("location");
-    String address = node.path("formatted_address").asText("");
-    return new GeoLocation(
-        node.path("place_id").asText(fallbackPlaceId),
-        node.path("name").asText(address),
-        address,
-        point.path("lat").asDouble(),
-        point.path("lng").asDouble());
-  }
+    // =========================================================
+    // 6. PHÂN TÍCH DỮ LIỆU TUYẾN ĐƯỜNG
+    // =========================================================
 
-  private static String point(double latitude, double longitude) {
-    return latitude + "," + longitude;
-  }
+    private static RouteResponse parseRoute(
+            JsonNode route,
+            String line) {
+
+        JsonNode legs = route.path("legs");
+
+        if (!legs.isArray() || legs.isEmpty()) {
+            return null;
+        }
+
+        long meters = 0;
+        long seconds = 0;
+
+        List<RouteStep> steps = new ArrayList<>();
+
+        for (JsonNode leg : legs) {
+            JsonNode distance = leg
+                    .path("distance")
+                    .path("value");
+
+            JsonNode duration = leg
+                    .path("duration")
+                    .path("value");
+
+            if (!validMetric(distance)
+                    || !validMetric(duration)) {
+                return null;
+            }
+
+            meters += distance.asLong();
+            seconds += duration.asLong();
+
+            for (JsonNode node : leg.path("steps")) {
+                RouteStep step = parseStep(node);
+
+                if (step != null) {
+                    steps.add(step);
+                }
+            }
+        }
+
+        String distanceText = formatDistanceVi(meters);
+
+        String durationText = formatDurationVi(seconds);
+
+        if (legs.size() == 1) {
+            JsonNode leg = legs.get(0);
+
+            distanceText = leg
+                    .path("distance")
+                    .path("text")
+                    .asText(distanceText);
+
+            durationText = leg
+                    .path("duration")
+                    .path("text")
+                    .asText(durationText);
+        }
+
+        return new RouteResponse(
+                meters,
+                seconds,
+                distanceText,
+                durationText,
+                line,
+                List.copyOf(steps)
+        );
+    }
+
+    private static boolean validMetric(JsonNode n) {
+        return n.isNumber()
+                && n.canConvertToLong()
+                && n.asDouble() >= 0;
+    }
+
+    private static RouteStep parseStep(JsonNode step) {
+        JsonNode start = step.path("start_location");
+
+        JsonNode end = step.path("end_location");
+
+        if (!validLocation(start)
+                || !validLocation(end)) {
+            return null;
+        }
+
+        return new RouteStep(
+                plainText(
+                        step.path("html_instructions")
+                                .asText("")
+                ),
+
+                step.path("maneuver")
+                        .asText(null),
+
+                step.path("distance")
+                        .path("value")
+                        .asLong(),
+
+                step.path("duration")
+                        .path("value")
+                        .asLong(),
+
+                step.path("distance")
+                        .path("text")
+                        .asText(null),
+
+                start.path("lat").asDouble(),
+                start.path("lng").asDouble(),
+
+                end.path("lat").asDouble(),
+                end.path("lng").asDouble()
+        );
+    }
+
+    // =========================================================
+    // 7. QUẢN LÝ REQUEST VÀ GIỚI HẠN GOONG
+    // =========================================================
+
+    private JsonNode request(
+            String path,
+            Map<String, String> params) {
+
+        // Chỉ kiểm tra thời gian tạm dừng
+        // khi chưa có kết quả trong cache.
+
+        if (rateLimits.getIfPresent(path) != null) {
+            throw limited();
+        }
+
+        if (gatewayErrors.getIfPresent(path) != null) {
+            throw unavailable();
+        }
+
+        JsonNode body;
+
+        try {
+            body = goong.get(path, params);
+
+        } catch (ApiException e) {
+
+            if (e.getStatus() == TOO_MANY_REQUESTS) {
+                rateLimits.put(path, true);
+
+                throw limited();
+            }
+
+            if (e.getStatus() == BAD_GATEWAY) {
+                gatewayErrors.put(path, true);
+            }
+
+            throw e;
+        }
+
+        if (body == null || !body.isObject()) {
+            throw unavailable();
+        }
+
+        String status = body
+                .path("status")
+                .asText("OK")
+                .trim()
+                .toUpperCase(Locale.ROOT);
+
+        // Phát hiện các mã giới hạn được trả về trong JSON.
+        if (LIMITS.contains(status)
+                || body.path("code").asInt() == 429
+                || body.path("error")
+                .path("code")
+                .asInt() == 429) {
+
+            rateLimits.put(path, true);
+
+            throw limited();
+        }
+
+        if (!"OK".equals(status)
+                && !"200".equals(status)
+                && !noResults(body)) {
+
+            throw unavailable();
+        }
+
+        return body;
+    }
+
+    private static boolean noResults(JsonNode body) {
+        String status = body.path("status")
+                .asText("");
+
+        return "ZERO_RESULTS".equalsIgnoreCase(status)
+                || "NOT_FOUND".equalsIgnoreCase(status);
+    }
+
+    private static ApiException limited() {
+        return new ApiException(
+                TOO_MANY_REQUESTS,
+                "Dịch vụ bản đồ đang giới hạn lượt gọi. Vui lòng thử lại sau."
+        );
+    }
+
+    private static ApiException unavailable() {
+        return new ApiException(
+                BAD_GATEWAY,
+                "Không lấy được dữ liệu bản đồ, vui lòng thử lại sau"
+        );
+    }
+
+    // =========================================================
+    // 8. KIỂM TRA DỮ LIỆU ĐẦU VÀO
+    // =========================================================
+
+    private static String keyword(String value) {
+        if (value == null
+                || value.trim().length() < 2) {
+
+            throw new ApiException(
+                    BAD_REQUEST,
+                    "Vui lòng nhập ít nhất 2 ký tự"
+            );
+        }
+
+        return value.trim();
+    }
+
+    private static boolean validLocation(JsonNode p) {
+        return validPoint(
+                p.path("lat").asDouble(Double.NaN),
+                p.path("lng").asDouble(Double.NaN)
+        );
+    }
+
+    private static boolean validPoint(
+            double lat,
+            double lng) {
+
+        return Double.isFinite(lat)
+                && Double.isFinite(lng)
+                && Math.abs(lat) <= 90
+                && Math.abs(lng) <= 180;
+    }
+
+    private static String point(
+            double lat,
+            double lng) {
+
+        if (!validPoint(lat, lng)) {
+            throw new ApiException(
+                    BAD_REQUEST,
+                    "Tọa độ không hợp lệ"
+            );
+        }
+
+        return lat + "," + lng;
+    }
+
+    private static GeoLocation locationOf(
+            JsonNode node,
+            String fallbackId,
+            double lat,
+            double lng) {
+
+        String address = node
+                .path("formatted_address")
+                .asText("");
+
+        return new GeoLocation(
+                node.path("place_id")
+                        .asText(fallbackId),
+
+                node.path("name")
+                        .asText(address),
+
+                address,
+
+                lat,
+
+                lng
+        );
+    }
+
+    // =========================================================
+    // 9. ĐỊNH DẠNG KHOẢNG CÁCH VÀ THỜI GIAN
+    // =========================================================
+
+    private static String formatDistanceVi(long meters) {
+        return meters >= 1000
+                ? String.format(
+                Locale.US,
+                "%.1f km",
+                meters / 1000.0
+        )
+                : meters + " m";
+    }
+
+    private static String formatDurationVi(long seconds) {
+        long minutes = Math.max(
+                1,
+                Math.round(seconds / 60.0)
+        );
+
+        if (minutes < 60) {
+            return minutes + " phút";
+        }
+
+        long rest = minutes % 60;
+
+        return minutes / 60
+                + " giờ"
+                + (rest == 0
+                ? ""
+                : " " + rest + " phút");
+    }
+
+    // =========================================================
+    // 10. CHUYỂN HƯỚNG DẪN HTML THÀNH VĂN BẢN
+    // =========================================================
+
+    static String plainText(String html) {
+        if (html == null || html.isBlank()) {
+            return "";
+        }
+
+        return html
+                .replaceAll("(?i)<(div|br|p)[^>]*>", " ")
+                .replaceAll("<[^>]+>", "")
+                .replace("&nbsp;", " ")
+                .replace("&amp;", "&")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
 }

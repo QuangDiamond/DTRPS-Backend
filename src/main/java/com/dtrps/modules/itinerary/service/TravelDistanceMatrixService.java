@@ -6,37 +6,84 @@ import com.dtrps.modules.maps.service.GeoDistance;
 import com.dtrps.modules.maps.service.GoongGateway;
 import com.dtrps.modules.poi.entity.Place;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Ticker;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 
 @Service
 public class TravelDistanceMatrixService {
 
-    // Cảnh báo khi một chặng di chuyển quá 60 phút
     public static final int FAR_MINUTES = 60;
-
-    // Cảnh báo khi tổng thời gian di chuyển trong ngày quá 120 phút
     public static final int DAILY_TRAVEL_WARNING = 120;
-
-    // Thời gian dự phòng khi không có tọa độ
     static final int UNKNOWN_LEG_BUFFER_MINUTES = 30;
 
-    // Giới hạn số lượng địa điểm mỗi lần gọi API
-    private static final int BLOCK_SIZE = 5;
-
-    // Giới hạn số request Goong
+    // Các giới hạn này áp dụng riêng cho Distance Matrix
+    // của một instance backend.
+    private static final int BLOCK = 5;
     private static final int MAX_REQUESTS = 36;
+
+    private static final long BUDGET =
+            Duration.ofSeconds(12).toNanos();
+
+    private static final long COOLDOWN =
+            Duration.ofSeconds(30).toNanos();
 
     private final GoongGateway goong;
 
+    private final Cache<Route, Leg> cache;
+
+    private final ReentrantLock gate =
+            new ReentrantLock(true);
+
+    private final Ticker clock;
+
+    private final long interval;
+
+    private long nextCall;
+    private long retryAt;
+
+    // =====================================================
+    // 1. KHỞI TẠO SERVICE VÀ CACHE
+    // =====================================================
+
+    @Autowired
     public TravelDistanceMatrixService(GoongGateway goong) {
+        this(
+                goong,
+                Ticker.systemTicker(),
+                Duration.ofMillis(250)
+        );
+    }
+
+    TravelDistanceMatrixService(
+            GoongGateway goong,
+            Ticker clock,
+            Duration spacing
+    ) {
         this.goong = goong;
+        this.clock = clock;
+
+        interval = spacing.toNanos();
+
+        nextCall = retryAt = clock.read();
+
+        cache = Caffeine.newBuilder()
+                .ticker(clock)
+                .maximumSize(20_000)
+                .expireAfterWrite(Duration.ofMinutes(30))
+                .build();
     }
 
     // =====================================================
-    // THÔNG TIN MỘT CHẶNG DI CHUYỂN
+    // 2. THÔNG TIN MỘT CHẶNG DI CHUYỂN
     // =====================================================
 
     public record Leg(
@@ -45,67 +92,131 @@ public class TravelDistanceMatrixService {
             boolean estimated
     ) {
 
-        // Thời gian dùng cho thuật toán xếp lịch
+        // Thời gian dùng để xếp lịch.
+        // Nếu thiếu dữ liệu thì dành 30 phút dự phòng.
         int planningMinutes() {
             return minutes == null
                     ? UNKNOWN_LEG_BUFFER_MINUTES
                     : minutes;
         }
 
-        // Khoảng cách trả về cho Frontend
+        // Khoảng cách trả về frontend.
         public Long distanceMeters() {
-
-            if (!Double.isFinite(meters) || meters < 0) {
-                return null;
-            }
-
-            return Math.round(meters);
+            return Double.isFinite(meters) && meters >= 0
+                    ? Math.round(meters)
+                    : null;
         }
     }
 
-    private record Key(Long from, Long to) {
+    // =====================================================
+    // 3. TỌA ĐỘ ĐỊA ĐIỂM
+    // =====================================================
+
+    private record Point(double lat, double lng) {
+
+        static Point of(Place p) {
+
+            if (p == null
+                    || p.getLatitude() == null
+                    || p.getLongitude() == null) {
+                return null;
+            }
+
+            double lat = p.getLatitude();
+            double lng = p.getLongitude();
+
+            return Math.abs(lat) <= 90
+                    && Math.abs(lng) <= 180
+                    ? new Point(lat, lng)
+                    : null;
+        }
     }
 
+    // Khóa cache có hướng.
+    // A -> B và B -> A được lưu riêng.
+    // Thay đổi tọa độ hoặc phương tiện sẽ dùng khóa khác.
+
+    private record Route(
+            String vehicle,
+            Point from,
+            Point to
+    ) {}
+
     // =====================================================
-    // MA TRẬN KHOẢNG CÁCH
+    // 4. MA TRẬN KHOẢNG CÁCH
     // =====================================================
 
     public static final class Matrix {
 
-        private final Map<Key, Leg> legs;
-        private final String transport;
+        private final Map<Route, Leg> legs =
+                new HashMap<>();
 
-        private Matrix(
-                Map<Key, Leg> legs,
-                String transport
-        ) {
-            this.legs = new HashMap<>(legs);
-            this.transport = transport;
+        private final String vehicle;
+
+        private Matrix(String vehicle) {
+            this.vehicle = vehicle;
         }
 
         public Leg leg(Place a, Place b) {
 
-            // Hai địa điểm giống nhau
-            if (Objects.equals(
-                    a.getPlaceId(),
-                    b.getPlaceId()
-            )) {
+            Point from = Point.of(a);
+            Point to = Point.of(b);
+
+            // Hai địa điểm giống nhau.
+            if (a != null
+                    && b != null
+                    && (a == b
+                    || a.getPlaceId() != null
+                    && a.getPlaceId().equals(b.getPlaceId()))) {
+
                 return new Leg(0, 0, false);
             }
 
-            Key key = new Key(
-                    a.getPlaceId(),
-                    b.getPlaceId()
-            );
+            // Thiếu tọa độ thì không tự gán 90 phút.
+            if (from == null || to == null) {
+                return new Leg(null, -1, false);
+            }
 
+            // Hai địa điểm có cùng tọa độ.
+            if (from.equals(to)) {
+                return new Leg(0, 0, false);
+            }
+
+            // Nếu không có dữ liệu Goong thì ước lượng.
             return legs.computeIfAbsent(
-                    key,
-                    ignored -> fallback(a, b, transport)
+                    new Route(vehicle, from, to),
+                    r -> {
+
+                        double meters = GeoDistance.meters(
+                                from.lat(),
+                                from.lng(),
+                                to.lat(),
+                                to.lng()
+                        ) * 1.3;
+
+                        double speed = switch (vehicle) {
+
+                            case "walk" -> 4.5;
+
+                            case "bike" -> 30;
+
+                            default -> 25;
+                        };
+
+                        int minutes = (int) Math.ceil(
+                                meters / 1000 * 60 / speed
+                        );
+
+                        return new Leg(
+                                Math.max(5, minutes),
+                                meters,
+                                true
+                        );
+                    }
             );
         }
 
-        // Khoảng cách thời gian giữa hai địa điểm
-        // Xét cả chiều đi và chiều về
+        // Xét thời gian di chuyển theo cả hai chiều.
         public int separation(Place a, Place b) {
 
             return Math.max(
@@ -116,7 +227,39 @@ public class TravelDistanceMatrixService {
     }
 
     // =====================================================
-    // XÂY DỰNG MA TRẬN KHOẢNG CÁCH
+    // 5. XÁC ĐỊNH PHƯƠNG TIỆN DI CHUYỂN
+    // =====================================================
+
+    private static String vehicle(TravelPlan plan) {
+
+        var options = plan.getRecommendationOptions();
+
+        List<String> modes = options == null
+                ? List.of()
+                : options.selectedTransports();
+
+        // Cùng thứ tự ưu tiên với trang tổng quan.
+        for (String mode : modes) {
+
+            if ("car".equals(mode)) {
+                return "car";
+            }
+
+            if ("motorbike".equals(mode)) {
+                return "bike";
+            }
+        }
+
+        return modes.isEmpty()
+                ? "car"
+                : Objects.toString(
+                modes.getFirst(),
+                "unknown"
+        );
+    }
+
+    // =====================================================
+    // 6. XÂY DỰNG MA TRẬN KHOẢNG CÁCH
     // =====================================================
 
     public Matrix build(
@@ -124,267 +267,320 @@ public class TravelDistanceMatrixService {
             List<Place> places
     ) {
 
-        String transport = "car";
+        Matrix matrix = new Matrix(
+                vehicle(plan)
+        );
 
-        if (plan.getRecommendationOptions() != null) {
+        // Chỉ gọi Goong với phương tiện được hỗ trợ.
+        if (goong == null
+                || !Set.of("car", "bike")
+                .contains(matrix.vehicle)) {
 
-            transport = plan.getRecommendationOptions()
-                    .selectedTransports()
-                    .stream()
-                    .findFirst()
-                    .orElse("car");
+            return matrix;
         }
 
-        String vehicle = switch (transport) {
-
-            case "car" -> "car";
-
-            case "motorbike" -> "bike";
-
-            default -> null;
-        };
-
-        Map<Key, Leg> result = new HashMap<>();
-
-        // Chỉ lấy những địa điểm có tọa độ hợp lệ
-        // Đồng thời loại bỏ địa điểm trùng lặp
-
-        List<Place> valid = places.stream()
+        // Loại bỏ tọa độ không hợp lệ và tọa độ trùng.
+        var points = places.stream()
+                .map(Point::of)
                 .filter(Objects::nonNull)
-                .filter(TravelDistanceMatrixService::validCoordinates)
-                .collect(Collectors.toMap(
-                        Place::getPlaceId,
-                        p -> p,
-                        (a, b) -> a,
-                        LinkedHashMap::new
-                ))
-                .values()
-                .stream()
+                .distinct()
                 .toList();
 
-        int blocks =
-                (valid.size() + BLOCK_SIZE - 1)
-                        / BLOCK_SIZE;
-
-        // Không gọi Goong nếu không đủ điều kiện
-
-        if (goong == null
-                || vehicle == null
-                || valid.size() < 2
-                || blocks * (long) blocks > MAX_REQUESTS) {
-
-            return new Matrix(result, transport);
+        if (points.size() < 2) {
+            return matrix;
         }
 
-        // Giới hạn thời gian bắt đầu các request trong 12 giây
+        long deadline = clock.read() + BUDGET;
 
-        long deadline =
-                System.nanoTime() + 12_000_000_000L;
+        int calls = 0;
 
-        try {
+        for (int i = 0; i < points.size(); i += BLOCK) {
 
-            for (int i = 0;
-                 i < valid.size();
-                 i += BLOCK_SIZE) {
+            var from = points.subList(
+                    i,
+                    Math.min(i + BLOCK, points.size())
+            );
 
-                List<Place> origins = valid.subList(
-                        i,
-                        Math.min(
-                                i + BLOCK_SIZE,
-                                valid.size()
-                        )
+            for (int j = 0; j < points.size(); j += BLOCK) {
+
+                var to = points.subList(
+                        j,
+                        Math.min(j + BLOCK, points.size())
                 );
 
-                for (int j = 0;
-                     j < valid.size();
-                     j += BLOCK_SIZE) {
+                var missing = new ArrayList<Route>();
 
-                    if (System.nanoTime() >= deadline) {
-                        return new Matrix(result, transport);
-                    }
+                // Kiểm tra cache trước khi gọi Goong.
+                for (Point a : from) {
 
-                    List<Place> destinations = valid.subList(
-                            j,
-                            Math.min(
-                                    j + BLOCK_SIZE,
-                                    valid.size()
-                            )
-                    );
+                    for (Point b : to) {
 
-                    // Gọi Goong Distance Matrix API
+                        if (a.equals(b)) {
+                            continue;
+                        }
 
-                    JsonNode response = goong.get(
-                            "/v2/distancematrix",
-                            Map.of(
-                                    "origins",
-                                    coordinates(origins),
+                        Route route = new Route(
+                                matrix.vehicle,
+                                a,
+                                b
+                        );
 
-                                    "destinations",
-                                    coordinates(destinations),
+                        Leg hit = cache.getIfPresent(route);
 
-                                    "vehicle",
-                                    vehicle
-                            )
-                    );
-
-                    if (response == null
-                            || !response.path("rows").isArray()) {
-
-                        return new Matrix(result, transport);
-                    }
-
-                    JsonNode rows = response.path("rows");
-
-                    for (int r = 0;
-                         r < origins.size();
-                         r++) {
-
-                        for (int c = 0;
-                             c < destinations.size();
-                             c++) {
-
-                            JsonNode element = rows.path(r)
-                                    .path("elements")
-                                    .path(c);
-
-                            JsonNode seconds =
-                                    element.path("duration")
-                                            .path("value");
-
-                            JsonNode meters =
-                                    element.path("distance")
-                                            .path("value");
-
-                            // Kiểm tra dữ liệu Goong trả về
-
-                            if (!"OK".equals(
-                                    element.path("status").asText()
-                            )
-                                    || !seconds.isNumber()
-                                    || !meters.isNumber()
-                                    || seconds.asDouble() < 0
-                                    || meters.asDouble() < 0) {
-
-                                continue;
-                            }
-
-                            int minutes = (int) Math.ceil(
-                                    seconds.asDouble() / 60.0
-                            );
-
-                            result.put(
-                                    new Key(
-                                            origins.get(r).getPlaceId(),
-                                            destinations.get(c).getPlaceId()
-                                    ),
-                                    new Leg(
-                                            Math.max(1, minutes),
-                                            meters.asDouble(),
-                                            false
-                                    )
-                            );
+                        if (hit == null) {
+                            missing.add(route);
+                        } else {
+                            matrix.legs.put(route, hit);
                         }
                     }
                 }
+
+                // Đã có đủ dữ liệu hoặc đã hết số lần gọi.
+                if (missing.isEmpty()
+                        || calls >= MAX_REQUESTS) {
+
+                    continue;
+                }
+
+                try {
+
+                    long left = deadline - clock.read();
+
+                    if (left <= 0
+                            || !gate.tryLock(
+                            left,
+                            TimeUnit.NANOSECONDS
+                    )) {
+
+                        calls = MAX_REQUESTS;
+                        continue;
+                    }
+
+                    try {
+
+                        // Có thể request khác đã tải dữ liệu
+                        // trong lúc request hiện tại đang chờ.
+                        matrix.legs.putAll(
+                                cache.getAllPresent(missing)
+                        );
+
+                        missing.removeAll(
+                                matrix.legs.keySet()
+                        );
+
+                        if (missing.isEmpty()) {
+                            continue;
+                        }
+
+                        // Kiểm tra thời gian chờ và rate limit.
+                        if (!ready(deadline)) {
+
+                            calls = MAX_REQUESTS;
+                            continue;
+                        }
+
+                        calls++;
+
+                        fetch(matrix, missing);
+
+                    } finally {
+
+                        gate.unlock();
+                    }
+
+                } catch (InterruptedException e) {
+
+                    Thread.currentThread().interrupt();
+
+                    calls = MAX_REQUESTS;
+                }
             }
-
-        } catch (ApiException ex) {
-
-            // Goong lỗi hoặc hết quota.
-            // Giữ lại các kết quả đã lấy được.
-            // Những tuyến còn thiếu sẽ dùng fallback.
         }
 
-        return new Matrix(result, transport);
+        return matrix;
     }
 
     // =====================================================
-    // CHUYỂN DANH SÁCH ĐỊA ĐIỂM THÀNH CHUỖI TỌA ĐỘ
+    // 7. KIỂM SOÁT TẦN SUẤT GỌI GOONG
     // =====================================================
 
-    private static String coordinates(
-            List<Place> places
-    ) {
+    private boolean ready(
+            long deadline
+    ) throws InterruptedException {
 
-        return places.stream()
-                .map(p -> p.getLatitude()
-                        + ","
-                        + p.getLongitude())
-                .collect(Collectors.joining("|"));
-    }
+        long now = clock.read();
 
-    // =====================================================
-    // KIỂM TRA TỌA ĐỘ HỢP LỆ
-    // =====================================================
+        // Goong đang trong thời gian tạm nghỉ.
+        if (now < retryAt || nextCall >= deadline) {
+            return false;
+        }
 
-    private static boolean validCoordinates(
-            Place place
-    ) {
+        // Giãn cách các request.
+        if (nextCall > now) {
 
-        return place.getLatitude() != null
-                && place.getLongitude() != null
-                && Double.isFinite(place.getLatitude())
-                && Double.isFinite(place.getLongitude())
-                && Math.abs(place.getLatitude()) <= 90
-                && Math.abs(place.getLongitude()) <= 180;
-    }
-
-    // =====================================================
-    // ƯỚC TÍNH KHI KHÔNG CÓ DỮ LIỆU GOONG
-    // =====================================================
-
-    private static Leg fallback(
-            Place a,
-            Place b,
-            String transport
-    ) {
-
-        // Thiếu tọa độ thì không tự gán 90 phút nữa
-
-        if (!validCoordinates(a)
-                || !validCoordinates(b)) {
-
-            return new Leg(
-                    null,
-                    -1,
-                    false
+            TimeUnit.NANOSECONDS.sleep(
+                    nextCall - now
             );
         }
 
-        // Tính khoảng cách đường chim bay bằng Haversine
-        // Nhân hệ số 1.3 để ước lượng đường thực tế
+        // Không bắt đầu request mới nếu đã hết thời gian.
+        if (clock.read() >= deadline) {
+            return false;
+        }
 
-        double meters = GeoDistance.meters(
-                a.getLatitude(),
-                a.getLongitude(),
-                b.getLatitude(),
-                b.getLongitude()
-        ) * 1.3;
+        nextCall = clock.read() + interval;
 
-        // Tốc độ trung bình theo phương tiện (km/h)
+        return true;
+    }
 
-        double speed = switch (transport) {
+    // =====================================================
+    // 8. GỌI GOONG DISTANCE MATRIX
+    // =====================================================
 
-            case "walk" -> 4.5;
+    private void fetch(
+            Matrix matrix,
+            List<Route> missing
+    ) {
 
-            case "motorbike" -> 30;
+        var from = missing.stream()
+                .map(Route::from)
+                .distinct()
+                .toList();
 
-            default -> 25;
-        };
+        var to = missing.stream()
+                .map(Route::to)
+                .distinct()
+                .toList();
 
-        // Chuyển khoảng cách thành thời gian di chuyển
+        try {
 
-        int minutes = Math.max(
-                5,
-                (int) Math.ceil(
-                        meters / 1000 / speed * 60
+            JsonNode data = goong.get(
+                    "/v2/distancematrix",
+                    Map.of(
+                            "origins",
+                            coordinates(from),
+
+                            "destinations",
+                            coordinates(to),
+
+                            "vehicle",
+                            matrix.vehicle
+                    )
+            );
+
+            // Goong lỗi, hết hạn mức hoặc không có dữ liệu.
+            if (data == null
+
+                    || !"OK".equals(
+                    data.path("status").asText("OK")
+            )
+
+                    || !data.path("rows").isArray()
+
+                    || data.path("rows").isEmpty()) {
+
+                retryAt = clock.read() + COOLDOWN;
+
+                return;
+            }
+
+            JsonNode rows = data.path("rows");
+
+            for (Route route : missing) {
+
+                JsonNode cell = rows
+                        .path(
+                                from.indexOf(route.from())
+                        )
+                        .path("elements")
+                        .path(
+                                to.indexOf(route.to())
+                        );
+
+                // Kiểm tra rate limit tại từng chặng.
+                if ("OVER_RATE_LIMIT".equals(
+                        cell.path("status").asText()
+                )) {
+
+                    retryAt = clock.read() + COOLDOWN;
+
+                    continue;
+                }
+
+                JsonNode seconds = cell
+                        .path("duration")
+                        .path("value");
+
+                JsonNode meters = cell
+                        .path("distance")
+                        .path("value");
+
+                // Bỏ qua dữ liệu không hợp lệ.
+                if (!"OK".equals(
+                        cell.path("status").asText()
                 )
-        );
 
-        return new Leg(
-                minutes,
-                meters,
-                true
-        );
+                        || !seconds.isNumber()
+
+                        || !meters.isNumber()
+
+                        || !Double.isFinite(
+                        seconds.asDouble()
+                )
+
+                        || !Double.isFinite(
+                        meters.asDouble()
+                )
+
+                        || seconds.asDouble() < 0
+
+                        || meters.asDouble() < 0) {
+
+                    continue;
+                }
+
+                int minutes = Math.max(
+                        1,
+                        (int) Math.ceil(
+                                seconds.asDouble() / 60
+                        )
+                );
+
+                Leg leg = new Leg(
+                        minutes,
+                        meters.asDouble(),
+                        false
+                );
+
+                // Lưu kết quả vào ma trận hiện tại.
+                matrix.legs.put(route, leg);
+
+                // Chỉ cache dữ liệu hợp lệ từ Goong.
+                cache.put(route, leg);
+            }
+
+        } catch (ApiException e) {
+
+            // Giữ lại các chặng đã lấy được.
+            // Những chặng còn thiếu sẽ dùng ước lượng.
+            retryAt = clock.read() + COOLDOWN;
+        }
+    }
+
+    // =====================================================
+    // 9. CHUYỂN TỌA ĐỘ THÀNH CHUỖI GỬI GOONG
+    // =====================================================
+
+    private static String coordinates(
+            List<Point> points
+    ) {
+
+        return points.stream()
+                .map(
+                        p -> p.lat() + "," + p.lng()
+                )
+                .collect(
+                        Collectors.joining("|")
+                );
     }
 }

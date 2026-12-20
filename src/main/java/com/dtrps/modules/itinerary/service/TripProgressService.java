@@ -1,22 +1,14 @@
-
 package com.dtrps.modules.itinerary.service;
 
 import com.dtrps.exception.ApiException;
-import com.dtrps.modules.itinerary.dto.TripProgressDtos;
-import com.dtrps.modules.itinerary.entity.ActivityProgress;
-import com.dtrps.modules.itinerary.entity.Itinerary;
-import com.dtrps.modules.itinerary.entity.ItineraryDay;
-import com.dtrps.modules.itinerary.entity.ItineraryItem;
-import com.dtrps.modules.itinerary.entity.TravelPlan;
-import com.dtrps.modules.itinerary.entity.TripDayProgress;
-import com.dtrps.modules.itinerary.entity.TripProgress;
-import com.dtrps.modules.itinerary.repository.ActivityProgressRepository;
-import com.dtrps.modules.itinerary.repository.ItineraryDayRepository;
-import com.dtrps.modules.itinerary.repository.ItineraryItemRepository;
-import com.dtrps.modules.itinerary.repository.ItineraryRepository;
-import com.dtrps.modules.itinerary.repository.TravelPlanRepository;
-import com.dtrps.modules.itinerary.repository.TripDayProgressRepository;
-import com.dtrps.modules.itinerary.repository.TripProgressRepository;
+import com.dtrps.modules.itinerary.dto.TripProgressDtos.*;
+import com.dtrps.modules.itinerary.entity.*;
+import com.dtrps.modules.itinerary.repository.*;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -26,26 +18,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import org.springframework.http.HttpStatus;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
-/**
- * Quản lý việc thực hiện lịch trình theo từng ngày.
- *
- * Phần này chỉ lưu tiến độ. GPS được lấy tại Frontend
- * và tuyến đường được tính bằng MapController/MapService.
- *
- * Các thao tác ghi đều khóa TravelPlan để tránh
- * hai request đồng thời tạo bản ghi tiến độ trùng.
- */
 @Service
 public class TripProgressService {
-
     private static final String NOT_STARTED = "NOT_STARTED";
     private static final String IN_PROGRESS = "IN_PROGRESS";
     private static final String COMPLETED = "COMPLETED";
-    private static final String CANCELLED = "CANCELLED";
     private static final String PENDING = "PENDING";
     private static final String SKIPPED = "SKIPPED";
 
@@ -58,11 +36,6 @@ public class TripProgressService {
     private final ActivityProgressRepository activityProgressRepository;
     private TripReminderService tripReminderService;
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    public void setTripReminderService(TripReminderService tripReminderService) {
-        this.tripReminderService = tripReminderService;
-    }
-
     public TripProgressService(
             TravelPlanRepository planRepository,
             ItineraryRepository itineraryRepository,
@@ -71,7 +44,6 @@ public class TripProgressService {
             TripProgressRepository progressRepository,
             TripDayProgressRepository dayProgressRepository,
             ActivityProgressRepository activityProgressRepository) {
-
         this.planRepository = planRepository;
         this.itineraryRepository = itineraryRepository;
         this.dayRepository = dayRepository;
@@ -81,353 +53,276 @@ public class TripProgressService {
         this.activityProgressRepository = activityProgressRepository;
     }
 
-    /**
-     * Xem tiến độ của lịch trình ACTIVE.
-     * Nếu chưa bắt đầu, trả NOT_STARTED.
-     */
-    @Transactional(readOnly = true)
-    public TripProgressDtos.ProgressResponse getProgress(
-            Long userId,
-            Long planId) {
-
-        TravelPlan plan = planRepository
-                .findByPlanIdAndUserUserId(planId, userId)
-                .orElseThrow(() ->
-                        notFound("Không tìm thấy kế hoạch du lịch"));
-
-        Itinerary itinerary = findActiveItinerary(planId);
-
-        TripProgress progress = progressRepository
-                .findByItineraryItineraryId(itinerary.getItineraryId())
-                .orElse(null);
-
-        return toResponse(plan, itinerary, progress);
+    @Autowired(required = false)
+    public void setTripReminderService(TripReminderService service) {
+        this.tripReminderService = service;
     }
 
-    /**
-     * Bắt đầu một ngày theo dayNumber.
-     *
-     * Không cho bắt đầu ngày mới khi ngày trước còn dang dở.
-     * Nhấn lại ngày đang chạy sẽ trả tiến độ hiện tại.
-     *
-     * Ngày không có hoạt động vẫn được bắt đầu,
-     * tránh kẹt tiến độ toàn chuyến.
-     */
-    @Transactional
-    public TripProgressDtos.ProgressResponse startDay(
-            Long userId,
-            Long planId,
-            Integer dayNumber) {
-
-        TravelPlan plan = lockOwnedPlan(userId, planId);
-
-        Itinerary itinerary = findActiveItinerary(planId);
-
-        ItineraryDay day = findDay(itinerary, dayNumber);
-
-        // Ngày không có hoạt động vẫn thuộc Itinerary
-        // và có thể được bắt đầu.
-        // Frontend không gọi Goong Directions khi ngày rỗng.
-
-        if (CANCELLED.equals(plan.getStatus())
-                || COMPLETED.equals(plan.getStatus())) {
-            throw new ApiException(
-                    HttpStatus.CONFLICT,
-                    "Kế hoạch đã kết thúc hoặc bị hủy");
+    private record Schedule(TravelPlan plan, Itinerary itinerary, List<ItineraryDay> days) {
+        ItineraryDay day(Integer number) {
+            if (number == null || number < 1) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "Số ngày không hợp lệ");
+            }
+            return days.stream()
+                    .filter(d -> number.equals(d.getDayNumber()))
+                    .findFirst()
+                    .orElseThrow(() -> notFound("Không tìm thấy ngày trong lịch trình"));
         }
+    }
 
-        TripProgress progress = progressRepository
-                .lockByItineraryId(itinerary.getItineraryId())
+    private record RunningDay(Schedule schedule, ItineraryDay day,
+                              TripProgress trip, TripDayProgress state) {}
+
+    @Transactional(readOnly = true)
+    public ProgressResponse getProgress(Long userId, Long planId) {
+        TravelPlan plan = planRepository.findByPlanIdAndUserUserId(planId, userId)
+                .orElseThrow(() -> notFound("Không tìm thấy kế hoạch du lịch"));
+
+        Schedule schedule = activeSchedule(plan);
+
+        TripProgress trip = progressRepository
+                .findByItineraryItineraryId(schedule.itinerary().getItineraryId())
                 .orElse(null);
 
-        if (progress != null
-                && (COMPLETED.equals(progress.getStatus())
-                || CANCELLED.equals(progress.getStatus()))) {
+        return toResponse(schedule, trip, dayStates(trip));
+    }
 
-            throw new ApiException(
-                    HttpStatus.CONFLICT,
-                    "Chuyến đi đã kết thúc");
+    @Transactional
+    public ProgressResponse startDay(Long userId, Long planId, Integer dayNumber) {
+        TravelPlan plan = lockOwnedPlan(userId, planId);
+
+        if (!TravelPlanStatus.isEditable(plan.getStatus())
+                && !IN_PROGRESS.equals(plan.getStatus())) {
+            throw conflict("Kế hoạch đã kết thúc hoặc bị hủy");
         }
 
-        // Ngày trước phải hoàn thành trước khi bắt đầu Ngày N.
-        if (dayNumber > 1) {
+        Schedule schedule = activeSchedule(plan);
+        ItineraryDay day = schedule.day(dayNumber);
 
-            List<ItineraryDay> days = dayRepository
-                    .findByItineraryItineraryIdOrderByDayNumberAsc(
-                            itinerary.getItineraryId());
+        TripProgress trip = progressRepository
+                .lockByItineraryId(schedule.itinerary().getItineraryId())
+                .orElse(null);
 
-            for (ItineraryDay previous : days) {
+        if (trip != null && (trip.getCompletedAt() != null
+                || !(NOT_STARTED.equals(trip.getStatus())
+                || IN_PROGRESS.equals(trip.getStatus())))) {
+            throw conflict("Chuyến đi đã kết thúc hoặc bị hủy");
+        }
 
-                if (previous.getDayNumber() >= dayNumber) {
-                    break;
-                }
+        Map<Long, TripDayProgress> states = dayStates(trip);
 
-                boolean done = progress != null
-                        && dayProgressRepository
-                        .findByProgressProgressIdAndDayDayId(
-                                progress.getProgressId(),
-                                previous.getDayId())
-                        .map(p -> COMPLETED.equals(p.getStatus()))
-                        .orElse(false);
-
-                if (!done) {
-                    throw new ApiException(
-                            HttpStatus.CONFLICT,
-                            "Hãy hoàn thành Ngày "
-                                    + previous.getDayNumber()
-                                    + " trước");
-                }
+        for (ItineraryDay previous : schedule.days()) {
+            if (previous.getDayNumber() < dayNumber
+                    && !isDone(states.get(previous.getDayId()))) {
+                throw conflict(
+                        "Hãy hoàn thành Ngày "
+                                + previous.getDayNumber()
+                                + " trước"
+                );
             }
         }
 
-        // Tạo tiến độ toàn chuyến nếu chưa có.
-        if (progress == null) {
-
-            progress = new TripProgress();
-            progress.setItinerary(itinerary);
-            progress.setStatus(NOT_STARTED);
-
-            progress = progressRepository.saveAndFlush(progress);
+        if (trip == null) {
+            trip = new TripProgress();
+            trip.setItinerary(schedule.itinerary());
+            trip.setStatus(NOT_STARTED);
+            trip = progressRepository.saveAndFlush(trip);
         }
 
-        TripDayProgress dayProgress = dayProgressRepository
+        TripDayProgress state = dayProgressRepository
                 .lockByProgressIdAndDayId(
-                        progress.getProgressId(),
-                        day.getDayId())
+                        trip.getProgressId(),
+                        day.getDayId()
+                )
                 .orElse(null);
 
-        // Nhấn bắt đầu nhiều lần không tạo bản ghi trùng.
-        if (dayProgress != null
-                && IN_PROGRESS.equals(dayProgress.getStatus())) {
-
-            return toResponse(plan, itinerary, progress);
+        if (isDone(state)
+                || (state != null && state.getCompletedAt() != null)) {
+            throw conflict("Ngày này đã hoàn thành");
         }
 
-        if (dayProgress != null
-                && COMPLETED.equals(dayProgress.getStatus())) {
-
-            throw new ApiException(
-                    HttpStatus.CONFLICT,
-                    "Ngày này đã hoàn thành");
+        if (state != null && IN_PROGRESS.equals(state.getStatus())) {
+            return toResponse(schedule, trip, states);
         }
 
-        // Không cho hai ngày chạy đồng thời.
-        if (dayProgressRepository
-                .existsByProgressProgressIdAndStatus(
-                        progress.getProgressId(),
-                        IN_PROGRESS)) {
-
-            throw new ApiException(
-                    HttpStatus.CONFLICT,
-                    "Hãy hoàn thành ngày đang thực hiện "
-                            + "trước khi bắt đầu ngày khác");
+        if (states.values().stream()
+                .anyMatch(s -> IN_PROGRESS.equals(s.getStatus()))) {
+            throw conflict(
+                    "Hãy hoàn thành ngày đang thực hiện trước khi bắt đầu ngày khác"
+            );
         }
 
         Instant now = Instant.now();
 
-        if (dayProgress == null) {
-            dayProgress = new TripDayProgress();
-            dayProgress.setProgress(progress);
-            dayProgress.setDay(day);
-        }
-
-        dayProgress.setStatus(IN_PROGRESS);
-        dayProgress.setStartedAt(now);
-        dayProgress.setCompletedAt(null);
-
-        dayProgressRepository.saveAndFlush(dayProgress);
-
-        // Chuyển tiến độ toàn chuyến sang IN_PROGRESS.
-        if (NOT_STARTED.equals(progress.getStatus())) {
-
-            // Nếu bắt đầu Ngày 1 sớm hơn ngày dự kiến → tự tịnh tiến startDate / endDate về hôm nay
-            // (giờ Việt Nam). Các ngày lịch trình (visitDate) và dự báo thời tiết đều tự tính theo startDate.
-            if (dayNumber == 1 && plan.getStartDate() != null) {
-                LocalDate today = LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh"));
-                if (today.isBefore(plan.getStartDate())) {
-                    long span = (plan.getEndDate() != null && !plan.getEndDate().isBefore(plan.getStartDate()))
-                            ? ChronoUnit.DAYS.between(plan.getStartDate(), plan.getEndDate())
-                            : 0L;
-                    plan.setStartDate(today);
-                    plan.setEndDate(today.plusDays(span));
-                    planRepository.save(plan);
-                }
+        if (NOT_STARTED.equals(trip.getStatus())) {
+            if (dayNumber == 1) {
+                shiftEarlyStart(plan);
             }
 
-            progress.setStatus(IN_PROGRESS);
-            progress.setStartedAt(now);
+            trip.setStatus(IN_PROGRESS);
+            trip.setStartedAt(now);
 
-            progressRepository.saveAndFlush(progress);
+            progressRepository.saveAndFlush(trip);
         }
 
-        // Đồng bộ TravelPlan.
+        if (state == null) {
+            state = new TripDayProgress();
+            state.setProgress(trip);
+            state.setDay(day);
+        }
+
+        state.setStatus(IN_PROGRESS);
+        state.setStartedAt(now);
+
+        dayProgressRepository.saveAndFlush(state);
+
+        states.put(day.getDayId(), state);
+
         if (TravelPlanStatus.DRAFT.equals(plan.getStatus())) {
             plan.setStatus(TravelPlanStatus.PLANNED);
         }
 
-        if (TravelPlanStatus.PLANNED.equals(plan.getStatus())) {
-            plan.setStatus(TravelPlanStatus.IN_PROGRESS);
-        }
+        plan.setStatus(TravelPlanStatus.IN_PROGRESS);
 
         planRepository.saveAndFlush(plan);
 
-        return toResponse(plan, itinerary, progress);
+        return toResponse(schedule, trip, states);
     }
 
-    /**
-     * Đánh dấu một địa điểm trong ngày:
-     * COMPLETED hoặc SKIPPED.
-     */
     @Transactional
-    public TripProgressDtos.ProgressResponse updateActivity(
+    public ProgressResponse updateActivity(
             Long userId,
             Long planId,
             Integer dayNumber,
             Long itemId,
-            TripProgressDtos.UpdateActivityRequest request) {
+            UpdateActivityRequest request) {
 
         if (request == null
                 || !(COMPLETED.equals(request.status())
                 || SKIPPED.equals(request.status()))) {
-
             throw new ApiException(
                     HttpStatus.BAD_REQUEST,
-                    "Trạng thái hoạt động phải là COMPLETED hoặc SKIPPED");
+                    "Trạng thái phải là COMPLETED hoặc SKIPPED"
+            );
         }
 
-        TravelPlan plan = lockOwnedPlan(userId, planId);
-
-        requirePlanRunning(plan);
-
-        Itinerary itinerary = findActiveItinerary(planId);
-        ItineraryDay day = findDay(itinerary, dayNumber);
-
-        TripProgress progress = requireRunningTrip(itinerary);
-
-        requireRunningDay(progress, day);
+        RunningDay run = lockRunningDay(
+                userId,
+                planId,
+                dayNumber
+        );
 
         ItineraryItem item = itemRepository.findById(itemId)
-                .orElseThrow(() ->
-                        notFound("Không tìm thấy hoạt động"));
+                .filter(i -> Objects.equals(
+                        i.getDay().getDayId(),
+                        run.day().getDayId()
+                ))
+                .orElseThrow(() -> notFound(
+                        "Không tìm thấy hoạt động trong ngày đã chọn"
+                ));
 
-        if (!Objects.equals(
-                item.getDay().getDayId(),
-                day.getDayId())) {
-
-            throw notFound("Hoạt động không thuộc ngày đã chọn");
+        if (!TripNavigationService.isScheduledStop(item)) {
+            throw conflict(
+                    "Chỉ cập nhật được hoạt động PLANNED có giờ bắt đầu và kết thúc hợp lệ"
+            );
         }
 
         ActivityProgress activity = activityProgressRepository
                 .lockByProgressIdAndItemId(
-                        progress.getProgressId(),
-                        itemId)
-                .orElse(null);
+                        run.trip().getProgressId(),
+                        itemId
+                )
+                .orElseGet(() -> {
+                    ActivityProgress created = new ActivityProgress();
+                    created.setProgress(run.trip());
+                    created.setItem(item);
+                    return created;
+                });
 
-        if (activity == null) {
-            activity = new ActivityProgress();
-            activity.setProgress(progress);
-            activity.setItem(item);
+        if (SKIPPED.equals(request.status())) {
+            activity.setCompletedAt(null);
+        } else if (!COMPLETED.equals(activity.getStatus())
+                || activity.getCompletedAt() == null) {
+            activity.setCompletedAt(Instant.now());
         }
 
         activity.setStatus(request.status());
-
-        activity.setCompletedAt(
-                COMPLETED.equals(request.status())
-                        ? Instant.now()
-                        : null);
 
         String notes = request.notes();
 
         activity.setNotes(
                 notes == null || notes.isBlank()
                         ? null
-                        : notes.trim());
+                        : notes.trim()
+        );
 
         activityProgressRepository.saveAndFlush(activity);
 
-        // Không sửa ItineraryItem.status.
-        // Lịch trình dự kiến và tiến độ thực tế được lưu riêng.
-        return toResponse(plan, itinerary, progress);
+        return toResponse(
+                run.schedule(),
+                run.trip(),
+                dayStates(run.trip())
+        );
     }
 
-    /**
-     * Hoàn thành ngày khi tất cả địa điểm
-     * được COMPLETED hoặc SKIPPED.
-     *
-     * Ngày rỗng có thể hoàn thành ngay sau khi bắt đầu.
-     *
-     * Nếu tất cả ngày hoàn thành,
-     * kết thúc TripProgress và TravelPlan.
-     */
     @Transactional
-    public TripProgressDtos.ProgressResponse completeDay(
+    public ProgressResponse completeDay(
             Long userId,
             Long planId,
             Integer dayNumber) {
 
-        TravelPlan plan = lockOwnedPlan(userId, planId);
+        RunningDay run = lockRunningDay(
+                userId,
+                planId,
+                dayNumber
+        );
 
-        requirePlanRunning(plan);
+        TripProgress trip = run.trip();
+        Long dayId = run.day().getDayId();
 
-        Itinerary itinerary = findActiveItinerary(planId);
-        ItineraryDay day = findDay(itinerary, dayNumber);
+        // Một địa điểm có thể có nhiều lượt ghé.
+        // Mỗi lượt phải được xử lý riêng.
+        var handled = TripNavigationService.handledItemIds(
+                activityProgressRepository
+                        .findOrderedByProgressIdAndDayId(
+                                trip.getProgressId(),
+                                dayId
+                        )
+        );
 
-        TripProgress progress = requireRunningTrip(itinerary);
+        boolean pending = itemRepository
+                .findOrderedByDayId(dayId)
+                .stream()
+                .filter(TripNavigationService::isScheduledStop)
+                .anyMatch(item -> !handled.contains(item.getItemId()));
 
-        TripDayProgress dayProgress =
-                requireRunningDay(progress, day);
-
-        // Một ngày có thể không có hoạt động.
-        // Khi đó items.size() = 0 và completed + skipped = 0.
-        List<ItineraryItem> items =
-                itemRepository.findOrderedByDayId(day.getDayId());
-
-        long completed = activityProgressRepository
-                .countByProgressIdAndDayIdAndStatus(
-                        progress.getProgressId(),
-                        day.getDayId(),
-                        COMPLETED);
-
-        long skipped = activityProgressRepository
-                .countByProgressIdAndDayIdAndStatus(
-                        progress.getProgressId(),
-                        day.getDayId(),
-                        SKIPPED);
-
-        if (completed + skipped != items.size()) {
-
-            throw new ApiException(
-                    HttpStatus.CONFLICT,
-                    "Hãy đánh dấu hoàn thành hoặc bỏ qua "
-                            + "tất cả địa điểm trước");
+        if (pending) {
+            throw conflict(
+                    "Hãy hoàn thành hoặc bỏ qua các hoạt động đã xếp giờ trước"
+            );
         }
 
         Instant now = Instant.now();
 
-        dayProgress.setStatus(COMPLETED);
-        dayProgress.setCompletedAt(now);
+        run.state().setStatus(COMPLETED);
+        run.state().setCompletedAt(now);
 
-        dayProgressRepository.saveAndFlush(dayProgress);
+        dayProgressRepository.saveAndFlush(run.state());
 
-        List<ItineraryDay> allDays = dayRepository
-                .findByItineraryItineraryIdOrderByDayNumberAsc(
-                        itinerary.getItineraryId());
+        Map<Long, TripDayProgress> states = dayStates(trip);
 
-        List<TripDayProgress> trackedDays = dayProgressRepository
-                .findByProgressProgressIdOrderByDayDayNumberAsc(
-                        progress.getProgressId());
+        boolean allDone = run.schedule()
+                .days()
+                .stream()
+                .allMatch(d -> isDone(states.get(d.getDayId())));
 
-        long completedDays = trackedDays.stream()
-                .filter(p -> COMPLETED.equals(p.getStatus()))
-                .count();
+        if (allDone) {
+            trip.setStatus(COMPLETED);
+            trip.setCompletedAt(now);
 
-        // Nếu mọi ngày hoàn thành thì kết thúc toàn chuyến.
-        if (completedDays == allDays.size()) {
+            progressRepository.saveAndFlush(trip);
 
-            progress.setStatus(COMPLETED);
-            progress.setCompletedAt(now);
-
-            progressRepository.saveAndFlush(progress);
+            TravelPlan plan = run.schedule().plan();
 
             plan.setStatus(TravelPlanStatus.COMPLETED);
 
@@ -438,244 +333,311 @@ public class TripProgressService {
             }
         }
 
-        return toResponse(plan, itinerary, progress);
+        return toResponse(
+                run.schedule(),
+                trip,
+                states
+        );
     }
 
-    /**
-     * Khóa kế hoạch và xác minh chủ sở hữu.
-     */
     private TravelPlan lockOwnedPlan(
             Long userId,
             Long planId) {
 
-        TravelPlan plan = planRepository.lockById(planId)
-                .orElseThrow(() ->
-                        notFound("Không tìm thấy kế hoạch du lịch"));
-
-        if (!Objects.equals(
-                plan.getUser().getUserId(),
-                userId)) {
-
-            throw notFound("Không tìm thấy kế hoạch du lịch");
-        }
-
-        return plan;
+        return planRepository.lockById(planId)
+                .filter(p -> Objects.equals(
+                        p.getUser().getUserId(),
+                        userId
+                ))
+                .orElseThrow(() -> notFound(
+                        "Không tìm thấy kế hoạch du lịch"
+                ));
     }
 
-    /**
-     * Lấy phiên bản lịch trình ACTIVE.
-     */
-    private Itinerary findActiveItinerary(Long planId) {
-
-        return itineraryRepository
+    private Schedule activeSchedule(TravelPlan plan) {
+        Itinerary itinerary = itineraryRepository
                 .findFirstByPlanPlanIdAndStatusOrderByVersionNumberDesc(
-                        planId,
-                        "ACTIVE")
-                .orElseThrow(() ->
-                        notFound("Kế hoạch chưa có lịch trình ACTIVE"));
-    }
+                        plan.getPlanId(),
+                        "ACTIVE"
+                )
+                .orElseThrow(() -> notFound(
+                        "Kế hoạch chưa có lịch trình ACTIVE"
+                ));
 
-    /**
-     * Tìm ngày theo số thứ tự.
-     */
-    private ItineraryDay findDay(
-            Itinerary itinerary,
-            Integer dayNumber) {
-
-        if (dayNumber == null || dayNumber < 1) {
-
-            throw new ApiException(
-                    HttpStatus.BAD_REQUEST,
-                    "Số ngày không hợp lệ");
-        }
-
-        return dayRepository
-                .findByItineraryItineraryIdOrderByDayNumberAsc(
-                        itinerary.getItineraryId())
-                .stream()
-                .filter(day ->
-                        Objects.equals(day.getDayNumber(), dayNumber))
-                .findFirst()
-                .orElseThrow(() ->
-                        notFound("Không tìm thấy ngày trong lịch trình"));
-    }
-
-    /**
-     * Kiểm tra TravelPlan đang thực hiện.
-     */
-    private void requirePlanRunning(TravelPlan plan) {
-
-        if (!TravelPlanStatus.IN_PROGRESS.equals(plan.getStatus())) {
-
-            throw new ApiException(
-                    HttpStatus.CONFLICT,
-                    "Kế hoạch không ở trạng thái đang diễn ra");
-        }
-    }
-
-    /**
-     * Lấy tiến độ toàn chuyến đang chạy.
-     */
-    private TripProgress requireRunningTrip(
-            Itinerary itinerary) {
-
-        TripProgress progress = progressRepository
-                .lockByItineraryId(itinerary.getItineraryId())
-                .orElseThrow(() ->
-                        new ApiException(
-                                HttpStatus.CONFLICT,
-                                "Bạn chưa bắt đầu chuyến đi"));
-
-        if (!IN_PROGRESS.equals(progress.getStatus())) {
-
-            throw new ApiException(
-                    HttpStatus.CONFLICT,
-                    "Chuyến đi không ở trạng thái đang diễn ra");
-        }
-
-        return progress;
-    }
-
-    /**
-     * Lấy tiến độ ngày đang chạy.
-     */
-    private TripDayProgress requireRunningDay(
-            TripProgress progress,
-            ItineraryDay day) {
-
-        TripDayProgress dayProgress = dayProgressRepository
-                .lockByProgressIdAndDayId(
-                        progress.getProgressId(),
-                        day.getDayId())
-                .orElseThrow(() ->
-                        new ApiException(
-                                HttpStatus.CONFLICT,
-                                "Bạn chưa bắt đầu ngày này"));
-
-        if (!IN_PROGRESS.equals(dayProgress.getStatus())) {
-
-            throw new ApiException(
-                    HttpStatus.CONFLICT,
-                    "Ngày này không ở trạng thái đang diễn ra");
-        }
-
-        return dayProgress;
-    }
-
-    /**
-     * Chuyển dữ liệu tiến độ thành DTO.
-     */
-    private TripProgressDtos.ProgressResponse toResponse(
-            TravelPlan plan,
-            Itinerary itinerary,
-            TripProgress progress) {
-
-        Map<Long, TripDayProgress> dayStates = new HashMap<>();
-        Map<Long, ActivityProgress> activityStates = new HashMap<>();
-
-        if (progress != null) {
-
-            for (TripDayProgress p :
-                    dayProgressRepository
-                            .findByProgressProgressIdOrderByDayDayNumberAsc(
-                                    progress.getProgressId())) {
-
-                dayStates.put(p.getDay().getDayId(), p);
-            }
-
-            for (ActivityProgress p :
-                    activityProgressRepository
-                            .findOrderedByProgressId(
-                                    progress.getProgressId())) {
-
-                activityStates.put(p.getItem().getItemId(), p);
-            }
-        }
-
-        List<TripProgressDtos.DayResponse> days =
-                new ArrayList<>();
-
-        for (ItineraryDay day :
+        return new Schedule(
+                plan,
+                itinerary,
                 dayRepository
                         .findByItineraryItineraryIdOrderByDayNumberAsc(
-                                itinerary.getItineraryId())) {
+                                itinerary.getItineraryId()
+                        )
+        );
+    }
 
-            TripDayProgress dayState =
-                    dayStates.get(day.getDayId());
+    // Mọi thao tác ghi đều khóa kế hoạch trước,
+    // sau đó khóa chuyến và ngày.
+    private RunningDay lockRunningDay(
+            Long userId,
+            Long planId,
+            Integer dayNumber) {
 
-            List<TripProgressDtos.ActivityResponse> activities =
-                    new ArrayList<>();
+        TravelPlan plan = lockOwnedPlan(userId, planId);
 
-            for (ItineraryItem item :
-                    itemRepository.findOrderedByDayId(day.getDayId())) {
+        if (!IN_PROGRESS.equals(plan.getStatus())) {
+            throw conflict(
+                    "Kế hoạch không ở trạng thái đang diễn ra"
+            );
+        }
 
-                ActivityProgress state =
-                        activityStates.get(item.getItemId());
+        Schedule schedule = activeSchedule(plan);
 
-                activities.add(
-                        new TripProgressDtos.ActivityResponse(
-                                state == null
+        ItineraryDay day = schedule.day(dayNumber);
+
+        TripProgress trip = progressRepository
+                .lockByItineraryId(
+                        schedule.itinerary().getItineraryId()
+                )
+                .orElseThrow(() -> conflict(
+                        "Bạn chưa bắt đầu chuyến đi"
+                ));
+
+        if (!IN_PROGRESS.equals(trip.getStatus())
+                || trip.getCompletedAt() != null) {
+            throw conflict(
+                    "Chuyến đi không ở trạng thái đang diễn ra"
+            );
+        }
+
+        TripDayProgress state = dayProgressRepository
+                .lockByProgressIdAndDayId(
+                        trip.getProgressId(),
+                        day.getDayId()
+                )
+                .orElseThrow(() -> conflict(
+                        "Bạn chưa bắt đầu ngày này"
+                ));
+
+        if (!IN_PROGRESS.equals(state.getStatus())
+                || state.getCompletedAt() != null) {
+            throw conflict(
+                    "Ngày này không ở trạng thái đang diễn ra"
+            );
+        }
+
+        return new RunningDay(
+                schedule,
+                day,
+                trip,
+                state
+        );
+    }
+
+    private static boolean isDone(TripDayProgress state) {
+        return state != null
+                && COMPLETED.equals(state.getStatus());
+    }
+
+    private Map<Long, TripDayProgress> dayStates(
+            TripProgress trip) {
+
+        Map<Long, TripDayProgress> states = new HashMap<>();
+
+        if (trip != null) {
+            for (var state : dayProgressRepository
+                    .findByProgressProgressIdOrderByDayDayNumberAsc(
+                            trip.getProgressId()
+                    )) {
+
+                states.put(
+                        state.getDay().getDayId(),
+                        state
+                );
+            }
+        }
+
+        return states;
+    }
+
+    private static void shiftEarlyStart(TravelPlan plan) {
+        LocalDate today = LocalDate.now(
+                ZoneId.of("Asia/Ho_Chi_Minh")
+        );
+
+        LocalDate start = plan.getStartDate();
+
+        if (start != null && today.isBefore(start)) {
+            LocalDate end = plan.getEndDate();
+
+            long span = end == null
+                    ? 0
+                    : Math.max(
+                    0,
+                    ChronoUnit.DAYS.between(start, end)
+            );
+
+            plan.setStartDate(today);
+            plan.setEndDate(today.plusDays(span));
+        }
+    }
+
+    private ProgressResponse toResponse(
+            Schedule schedule,
+            TripProgress trip,
+            Map<Long, TripDayProgress> states) {
+
+        Map<Long, ActivityProgress> activities = new HashMap<>();
+
+        if (trip != null) {
+            for (var a : activityProgressRepository
+                    .findOrderedByProgressId(
+                            trip.getProgressId()
+                    )) {
+
+                activities.put(
+                        a.getItem().getItemId(),
+                        a
+                );
+            }
+        }
+
+        List<DayResponse> days = new ArrayList<>();
+
+        LocalDate start = schedule.plan().getStartDate();
+
+        for (ItineraryDay day : schedule.days()) {
+            TripDayProgress state = states.get(day.getDayId());
+
+            String status = state == null
+                    ? NOT_STARTED
+                    : state.getStatus();
+
+            List<ActivityResponse> stops = new ArrayList<>();
+
+            for (var item : itemRepository
+                    .findOrderedByDayId(day.getDayId())) {
+
+                ActivityProgress a = activities.get(
+                        item.getItemId()
+                );
+
+                stops.add(
+                        new ActivityResponse(
+                                a == null
                                         ? null
-                                        : state.getActivityProgressId(),
+                                        : a.getActivityProgressId(),
+
                                 item.getItemId(),
+
                                 item.getItemOrder(),
+
                                 item.getPlace().getPlaceId(),
+
                                 item.getPlace().getName(),
-                                state == null
-                                        ? PENDING
-                                        : state.getStatus(),
-                                state == null
+
+                                displayStatus(item, a, status),
+
+                                a == null
                                         ? null
-                                        : state.getCompletedAt(),
-                                state == null
+                                        : a.getCompletedAt(),
+
+                                a == null
                                         ? null
-                                        : state.getNotes()));
+                                        : a.getNotes()
+                        )
+                );
             }
 
             days.add(
-                    new TripProgressDtos.DayResponse(
-                            dayState == null
+                    new DayResponse(
+                            state == null
                                     ? null
-                                    : dayState.getDayProgressId(),
+                                    : state.getDayProgressId(),
+
                             day.getDayId(),
+
                             day.getDayNumber(),
-                            plan.getStartDate().plusDays(
-                                    day.getDayNumber() - 1L),
+
+                            start == null
+                                    ? null
+                                    : start.plusDays(
+                                    day.getDayNumber() - 1L
+                            ),
+
                             day.getTitle(),
-                            dayState == null
-                                    ? NOT_STARTED
-                                    : dayState.getStatus(),
-                            dayState == null
+
+                            status,
+
+                            state == null
                                     ? null
-                                    : dayState.getStartedAt(),
-                            dayState == null
+                                    : state.getStartedAt(),
+
+                            state == null
                                     ? null
-                                    : dayState.getCompletedAt(),
-                            activities));
+                                    : state.getCompletedAt(),
+
+                            stops
+                    )
+            );
         }
 
-        return new TripProgressDtos.ProgressResponse(
-                progress == null
+        return new ProgressResponse(
+                trip == null
                         ? null
-                        : progress.getProgressId(),
-                plan.getPlanId(),
-                itinerary.getItineraryId(),
-                progress == null
+                        : trip.getProgressId(),
+
+                schedule.plan().getPlanId(),
+
+                schedule.itinerary().getItineraryId(),
+
+                trip == null
                         ? NOT_STARTED
-                        : progress.getStatus(),
-                progress == null
+                        : trip.getStatus(),
+
+                trip == null
                         ? null
-                        : progress.getStartedAt(),
-                progress == null
+                        : trip.getStartedAt(),
+
+                trip == null
                         ? null
-                        : progress.getCompletedAt(),
-                days);
+                        : trip.getCompletedAt(),
+
+                days
+        );
+    }
+
+    private static String displayStatus(
+            ItineraryItem item,
+            ActivityProgress a,
+            String dayStatus) {
+
+        if (a != null
+                && (COMPLETED.equals(a.getStatus())
+                || SKIPPED.equals(a.getStatus()))) {
+            return a.getStatus();
+        }
+
+        // Web hiện coi mọi điểm thiếu tiến độ là PENDING.
+        // Chỉ chuyển trạng thái hiển thị khi ngày đã bắt đầu,
+        // không tạo bản ghi SKIPPED trong DB.
+        if (!NOT_STARTED.equals(dayStatus)
+                && !TripNavigationService.isScheduledStop(item)) {
+            return SKIPPED;
+        }
+
+        return PENDING;
     }
 
     private static ApiException notFound(String message) {
-
         return new ApiException(
                 HttpStatus.NOT_FOUND,
-                message);
+                message
+        );
+    }
+
+    private static ApiException conflict(String message) {
+        return new ApiException(
+                HttpStatus.CONFLICT,
+                message
+        );
     }
 }
