@@ -5,19 +5,19 @@ import com.dtrps.exception.ApiException;
 import com.dtrps.modules.itinerary.entity.TravelPlan;
 import com.dtrps.modules.itinerary.dto.TripRecommendationOptions;
 import com.dtrps.modules.itinerary.repository.TravelPlanRepository;
-import com.dtrps.modules.poi.entity.PlaceCategory;
 import com.dtrps.modules.poi.entity.SpecialNeed;
-import com.dtrps.modules.poi.repository.PlaceCategoryRepository;
+import com.dtrps.modules.discovery.service.RecommendationCatalogue.Snapshot;
+import com.dtrps.modules.itinerary.dto.RecommendationOptionConfig;
 import com.dtrps.modules.user.repository.PreferenceRepository;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.temporal.ChronoUnit;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -36,19 +36,18 @@ public class PlanProfileResolver {
         );
 
     private final TravelPlanRepository plans;
-    private final PlaceCategoryRepository categories;
     private final PreferenceRepository preferences;
+    private final RecommendationCatalogue catalogue;
 
     public PlanProfileResolver(
             TravelPlanRepository plans,
-            PlaceCategoryRepository categories,
-            PreferenceRepository preferences) {
+            PreferenceRepository preferences, RecommendationCatalogue catalogue) {
         this.plans = plans;
-        this.categories = categories;
         this.preferences = preferences;
+        this.catalogue = catalogue;
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public PlanProfile resolve(Long userId, Long planId) {
 
         TravelPlan plan = plans
@@ -58,34 +57,30 @@ public class PlanProfileResolver {
                 "Không tìm thấy kế hoạch du lịch"
             ));
 
-        Map<String, PlaceCategory> categoryMap =
-            categories.findByStatusOrderByCategoryIdAsc("ACTIVE")
-                .stream()
-                .collect(Collectors.toMap(
-                    PlaceCategory::getCode,
-                    Function.identity()
-                ));
+        Snapshot config = catalogue.read();
+        var experienceCodes = plan.getExperiencePreferences() == null
+            ? List.<String>of() : List.copyOf(plan.getExperiencePreferences());
+        var codes = new LinkedHashSet<String>();
+        if (plan.getCategoryCodes() != null) codes.addAll(plan.getCategoryCodes());
+        config.get("EXPERIENCE", experienceCodes).stream()
+            .flatMap(option -> option.categoryCodes().stream())
+            .forEach(codes::add);
 
-        List<String> codes = plan.getCategoryCodes() == null
-            ? List.of()
-            : plan.getCategoryCodes();
-
-        // Giữ nguyên mọi loại hình người dùng chọn (kể cả lưu trú),
-        // chỉ bỏ mã không hợp lệ.
+        // Keep explicit user selections alongside categories derived by the server.
         List<String> eligibleCodes = codes.stream()
             .filter(Objects::nonNull)
-            .filter(categoryMap::containsKey)
+            .filter(config.categoryNames()::containsKey)
             .distinct()
             .toList();
 
         // Các mã lưu trú người dùng chủ động chọn: chỉ khi có mã này
         // thì địa điểm lưu trú tương ứng mới được đưa vào gợi ý.
         List<String> lodgingCodes = eligibleCodes.stream()
-            .filter(code -> isLodging(categoryMap.get(code)))
+            .filter(config.lodgingCodes()::contains)
             .toList();
 
         List<String> names = eligibleCodes.stream()
-            .map(code -> categoryMap.get(code).getName())
+            .map(config.categoryNames()::get)
             .toList();
 
         int days = (int) ChronoUnit.DAYS.between(
@@ -116,19 +111,8 @@ public class PlanProfileResolver {
                     .filter(Objects::nonNull)
                     .collect(Collectors.toUnmodifiableSet()))
                 .orElse(Set.of()),
-            plan.getRecommendationOptions()
+            plan.getRecommendationOptions(), config
         );
-    }
-
-    private boolean isLodging(PlaceCategory category) {
-        if ("lodging".equalsIgnoreCase(category.getCode())) {
-            return true;
-        }
-
-        return category.getParent() != null
-            && "lodging".equalsIgnoreCase(
-                category.getParent().getCode()
-            );
     }
 
     private String parseCompanion(String description) {
@@ -160,28 +144,49 @@ public class PlanProfileResolver {
         List<String> lodgingCodes,
         List<String> experienceCodes,
         Set<String> specialNeeds,
-        TripRecommendationOptions options
+        TripRecommendationOptions options,
+        Snapshot catalogue
     ) {
         public PlanProfile(Long planId, String destination, int days, int groupSize, BigDecimal totalBudget,
                 String currency, String travelPace, List<String> categoryCodes, List<String> categoryNames,
                 String companionType, List<String> lodgingCodes, List<String> experienceCodes, Set<String> specialNeeds) {
             this(planId, destination, days, groupSize, totalBudget, currency, travelPace, categoryCodes,
-                    categoryNames, companionType, lodgingCodes, experienceCodes, specialNeeds, null);
+                    categoryNames, companionType, lodgingCodes, experienceCodes, specialNeeds, null, Snapshot.EMPTY);
         }
-        /** Có trẻ nhỏ: yêu cầu đặc biệt "kids" hoặc đi theo hình thức "Gia đình" (form ghi chú: có trẻ nhỏ). */
-        public boolean withKids() {
-            if (specialNeeds.contains("kids")) {
-                return true;
-            }
-            String c = companionType == null ? "" : companionType.trim().toLowerCase();
-            return c.contains("gia đình") || c.contains("family") || c.contains("trẻ nhỏ");
+        public PlanProfile(Long planId, String destination, int days, int groupSize, BigDecimal totalBudget,
+                String currency, String travelPace, List<String> categoryCodes, List<String> categoryNames,
+                String companionType, List<String> lodgingCodes, List<String> experienceCodes, Set<String> specialNeeds,
+                TripRecommendationOptions options) {
+            this(planId, destination, days, groupSize, totalBudget, currency, travelPace, categoryCodes,
+                    categoryNames, companionType, lodgingCodes, experienceCodes, specialNeeds, options, Snapshot.EMPTY);
+        }
+
+        public RecommendationOptionConfig companionConfig() {
+            var direct = catalogue.get("COMPANION", companionType);
+            if (direct != null || companionType == null) return direct;
+            String label = companionType.toLowerCase(java.util.Locale.ROOT);
+            return catalogue.groups().getOrDefault("COMPANION", Map.of()).values().stream()
+                .filter(option -> option.matchingKeywords().stream()
+                    .anyMatch(keyword -> label.contains(keyword.toLowerCase(java.util.Locale.ROOT))))
+                .findFirst().orElse(null);
+        }
+
+        public List<RecommendationOptionConfig> selectedConfigs() {
+            var result = new java.util.ArrayList<>(catalogue.get("EXPERIENCE", experienceCodes));
+            result.addAll(catalogue.get("SPECIAL_NEED", specialNeeds));
+            var companion = companionConfig();
+            if (companion != null) result.add(companion);
+            return result;
+        }
+
+        public Set<String> excludedCategories() {
+            return selectedConfigs().stream().flatMap(config -> config.excludedCategoryCodes().stream())
+                .collect(Collectors.toUnmodifiableSet());
         }
 
         /** Cần tránh nơi phải leo trèo, đi bộ nhiều. */
         public boolean limitedMobility() {
-            return specialNeeds.contains("elderly")
-                || specialNeeds.contains("limitedMobility")
-                || specialNeeds.contains("disability");
+            return selectedConfigs().stream().anyMatch(RecommendationOptionConfig::limitedMobility);
         }
 
         public BigDecimal budgetPerPerson() {

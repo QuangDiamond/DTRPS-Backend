@@ -41,13 +41,29 @@ class TripRecommendationScoringTest {
   })
   void diningFilterRespectsNegation(String style, String description, boolean expected) {
     assertThat(RecommendationService.matchesDiningStyle(
-        style, "Quán A", description, "LOCAL".equals(style))).isEqualTo(expected);
+        seedPattern(style), "Quán A", description, "LOCAL".equals(style))).isEqualTo(expected);
   }
 
   @Test
   void explicitDenialOverridesDiningMatchFromName() {
     assertThat(RecommendationService.matchesDiningStyle(
-        "SEAFOOD", "Quán hải sản A", "Đã ngừng phục vụ hải sản", false)).isFalse();
+        seedPattern("SEAFOOD"), "Quán hải sản A", "Đã ngừng phục vụ hải sản", false)).isFalse();
+  }
+
+  private java.util.regex.Pattern seedPattern(String code) {
+    return RecommendationService.diningPattern(RecommendationCatalogueFixture.SEED.get("DINING_STYLE", code)
+        .matchingKeywords());
+  }
+
+  @Test
+  void dynamicallyConfiguredDiningKeywordsAreLiteral() {
+    var pattern = RecommendationService.diningPattern(List.of("kimchi", "bibimbap", "Hàn (BBQ)", "bibim+bap"));
+    assertThat(RecommendationService.matchesDiningStyle(pattern, "", "Có món Hàn (BBQ)", false)).isTrue();
+    assertThat(RecommendationService.matchesDiningStyle(pattern, "", "Có bibimbap", false)).isTrue();
+    assertThat(RecommendationService.matchesDiningStyle(pattern, "", "Có bibim+bap", false)).isTrue();
+    assertThat(RecommendationService.matchesDiningStyle(pattern, "", "Đã ngừng bán kimchi", false)).isFalse();
+    assertThat(RecommendationService.matchesDiningStyle(pattern, "", "Không có kimchi, nhưng có bibimbap", false)).isTrue();
+    assertThat(RecommendationService.matchesDiningStyle(pattern, "", "Nhà hàng Hải Sản", false)).isFalse();
   }
 
   @Test
@@ -68,10 +84,10 @@ class TripRecommendationScoringTest {
     var options = new TripRecommendationOptions(List.of("hanoi"), null, "ANY", List.of(),
         "DEFAULT", List.of("walk", "motorbike"));
     var trip = new PlanProfile(1L, "Hà Nội", 1, 1, BigDecimal.valueOf(100_000), "VND",
-        "BALANCED", List.of(), List.of(), null, List.of(), List.of(), Set.of(), options);
+        "BALANCED", List.of(), List.of(), null, List.of(), List.of(), Set.of(), options, RecommendationCatalogueFixture.SEED);
     var builder = new PreferenceQueryBuilder();
 
-    assertThat(builder.build(trip)).contains("đi bộ", "hoặc đi xe máy").doesNotContain("đi ô tô");
+    assertThat(builder.build(trip)).contains("đi bộ", "đi xe máy").doesNotContain("đi ô tô");
     assertThat(builder.build(profile("DEFAULT"))).contains("đi ô tô");
   }
 
@@ -114,7 +130,7 @@ class TripRecommendationScoringTest {
         multiple ? null : dining, List.of("homestay"), "DEFAULT", null,
         multiple ? List.of(dining.split("\\+")) : null);
     var profile = new PlanProfile(1L, "Hà Nội", 2, 2, BigDecimal.valueOf(1_000_000), "VND",
-        "BALANCED", List.of(), List.of(), null, List.of(), List.of(), Set.of(), options);
+        "BALANCED", List.of(), List.of(), null, List.of(), List.of(), Set.of(), options, RecommendationCatalogueFixture.SEED);
     var profiles = mock(PlanProfileResolver.class);
     var gateway = mock(EmbeddingGateway.class);
     var repository = mock(RecommendationCandidateRepository.class);
@@ -165,6 +181,6 @@ class TripRecommendationScoringTest {
     return new PlanProfile(1L, "Hà Nội", 1, 1, BigDecimal.valueOf(100_000), "VND",
         "BALANCED", List.of("heritage"), List.of("Di tích"), null, List.of(),
         List.of(), Set.of(), new TripRecommendationOptions(
-            List.of("hanoi", "ninhbinh"), "car", "ANY", List.of(), priority));
+            List.of("hanoi", "ninhbinh"), "car", "ANY", List.of(), priority), RecommendationCatalogueFixture.SEED);
   }
 }

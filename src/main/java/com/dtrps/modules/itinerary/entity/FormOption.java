@@ -11,6 +11,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
+import com.dtrps.modules.itinerary.dto.RecommendationOptionConfig;
 import java.util.Map;
 import lombok.Getter;
 import lombok.Setter;
@@ -57,6 +58,10 @@ public class FormOption {
   @JdbcTypeCode(SqlTypes.JSON)
   @Column(name = "extra", columnDefinition = "jsonb")
   private Map<String, Object> extra;
+
+  @JdbcTypeCode(SqlTypes.JSON)
+  @Column(name = "recommendation_config", columnDefinition = "jsonb")
+  private RecommendationOptionConfig recommendationConfig;
 
   @ColumnDefault("0")
   @Column(name = "sort_order", nullable = false)

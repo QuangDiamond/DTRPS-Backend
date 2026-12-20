@@ -58,7 +58,7 @@ public final class TravelPlanDtos {
             // Sở thích của chuyến: mã loại hình con trong place_categories,
             // giống sở thích của người dùng (users/me/preferences)
             @Size(max = 50) List<@NotBlank @Size(max = 50) String> categoryCodes,
-            @Pattern(regexp = "RELAXED|BALANCED|PACKED", message = "Nhịp độ không hợp lệ")
+            @Pattern(regexp = "[a-zA-Z0-9_]{1,50}", message = "Nhịp độ không hợp lệ")
             String travelPace,
             @Size(max = 22) List<@NotBlank @Size(max = 50) String> experiencePreferences,
             @Valid TripRecommendationOptions recommendationOptions)
@@ -92,7 +92,7 @@ public final class TravelPlanDtos {
             @Positive @Max(20) Integer groupSize,
             String description,
             @Size(max = 50) List<@NotBlank @Size(max = 50) String> categoryCodes,
-            @Pattern(regexp = "RELAXED|BALANCED|PACKED", message = "Nhịp độ không hợp lệ")
+            @Pattern(regexp = "[a-zA-Z0-9_]{1,50}", message = "Nhịp độ không hợp lệ")
             String travelPace,
             @Size(max = 22) List<@NotBlank @Size(max = 50) String> experiencePreferences,
             @Valid TripRecommendationOptions recommendationOptions)

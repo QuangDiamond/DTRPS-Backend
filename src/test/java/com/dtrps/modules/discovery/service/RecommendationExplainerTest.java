@@ -23,7 +23,7 @@ class RecommendationExplainerTest {
   private static PlanProfile profile(List<String> experiences, Set<String> needs, String companion) {
     return new PlanProfile(1L, "Hà Nội", 3, 2, new BigDecimal("6000000"), "VND", "BALANCED",
         List.of("scenicSpot", "heritage"), List.of("Danh lam thắng cảnh", "Di tích & Di sản"),
-        companion, List.of(), experiences, needs);
+        companion, List.of(), experiences, needs, null, RecommendationCatalogueFixture.SEED);
   }
 
   private static ScoredCandidate scored(BigDecimal price, double budgetScore, boolean strenuous) {

@@ -10,12 +10,14 @@ import com.dtrps.modules.itinerary.entity.FormOption;
 import com.dtrps.modules.itinerary.entity.FormOptionGroup;
 import com.dtrps.modules.itinerary.repository.FormOptionGroupRepository;
 import com.dtrps.modules.itinerary.repository.FormOptionRepository;
+import com.dtrps.modules.poi.entity.SpecialNeed;
+import com.dtrps.modules.poi.repository.SpecialNeedRepository;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -41,16 +43,18 @@ public class FormOptionService {
   private final FormOptionRepository optionRepository;
   private final AuditService auditService;
 
-  /** Active codes per group, invalidated whole on any write — reads happen far more than writes. */
-  private final ConcurrentHashMap<String, Set<String>> validCodesCache = new ConcurrentHashMap<>();
+  private final RecommendationOptionValidator validator;
+  private final SpecialNeedRepository specialNeeds;
 
   public FormOptionService(
       FormOptionGroupRepository groupRepository,
       FormOptionRepository optionRepository,
-      AuditService auditService) {
+      AuditService auditService, RecommendationOptionValidator validator, SpecialNeedRepository specialNeeds) {
     this.groupRepository = groupRepository;
     this.optionRepository = optionRepository;
     this.auditService = auditService;
+    this.validator = validator;
+    this.specialNeeds = specialNeeds;
   }
 
   @Transactional(readOnly = true)
@@ -65,6 +69,7 @@ public class FormOptionService {
   @Transactional(readOnly = true)
   public List<FormOptionResponse> list(String groupCode) {
     return optionRepository.findByGroup_GroupCodeAndActiveTrueOrderBySortOrderAsc(groupCode).stream()
+        .filter(FormOptionService::selectable)
         .map(FormOptionService::toResponse)
         .toList();
   }
@@ -85,6 +90,9 @@ public class FormOptionService {
       throw new ApiException(HttpStatus.BAD_REQUEST, MISSING_CODE);
     }
     String code = request.code().trim();
+    if ("DINING_STYLE".equals(groupCode) && "ANY".equalsIgnoreCase(code)) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "Mã ANY được dành cho lựa chọn mọi phong cách.");
+    }
     if (optionRepository.existsByGroup_GroupCodeAndOptionCodeIgnoreCase(groupCode, code)) {
       throw new ApiException(HttpStatus.CONFLICT, DUPLICATE_CODE);
     }
@@ -92,8 +100,20 @@ public class FormOptionService {
     option.setGroup(group);
     option.setOptionCode(code);
     applyFields(option, request);
-    optionRepository.saveAndFlush(option);
-    invalidateCache(groupCode);
+    if ("SPECIAL_NEED".equals(groupCode) && !specialNeeds.existsByCode(code)) {
+      if (option.getLabel().length() > 100 || specialNeeds.existsByName(option.getLabel())) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "Tên nhu cầu phải duy nhất và tối đa 100 ký tự.");
+      }
+      var need = new SpecialNeed();
+      need.setCode(code);
+      need.setName(option.getLabel());
+      specialNeeds.save(need);
+    }
+    try {
+      optionRepository.saveAndFlush(option);
+    } catch (DataIntegrityViolationException conflict) {
+      throw new ApiException(HttpStatus.CONFLICT, DUPLICATE_CODE);
+    }
     auditService.record(adminId, ACTION_CREATED, AUDIT_ENTITY, option.getOptionId(), code);
     return toAdminItem(option);
   }
@@ -104,7 +124,6 @@ public class FormOptionService {
     FormOption option = option(optionId);
     applyFields(option, request);
     optionRepository.flush();
-    invalidateCache(option.getGroup().getGroupCode());
     auditService.record(adminId, ACTION_UPDATED, AUDIT_ENTITY, optionId);
     return toAdminItem(option);
   }
@@ -113,9 +132,9 @@ public class FormOptionService {
   @Transactional
   public AdminFormOption changeStatus(Long adminId, Long optionId, boolean active) {
     FormOption option = option(optionId);
+    if (active) validator.validate(option.getGroup().getGroupCode(), option.getRecommendationConfig());
     option.setActive(active);
     optionRepository.flush();
-    invalidateCache(option.getGroup().getGroupCode());
     auditService.record(
         adminId, ACTION_STATUS, AUDIT_ENTITY, optionId, active ? "ACTIVE" : "INACTIVE");
     return toAdminItem(option);
@@ -123,22 +142,29 @@ public class FormOptionService {
 
   /** Active codes of a group — for backend validation, so an admin's change takes effect live. */
   public Set<String> validCodes(String groupCode) {
-    return validCodesCache.computeIfAbsent(
-        groupCode,
-        code ->
-            optionRepository.findByGroup_GroupCodeAndActiveTrueOrderBySortOrderAsc(code).stream()
-                .map(FormOption::getOptionCode)
-                .collect(Collectors.toUnmodifiableSet()));
+    return optionRepository.findByGroup_GroupCodeAndActiveTrueOrderBySortOrderAsc(groupCode).stream()
+        .filter(FormOptionService::selectable)
+        .map(FormOption::getOptionCode).collect(Collectors.toUnmodifiableSet());
   }
 
-  private void invalidateCache(String groupCode) {
-    validCodesCache.remove(groupCode);
+  private static boolean selectable(FormOption option) {
+    if (!"DINING_STYLE".equals(option.getGroup().getGroupCode())) return true;
+    var config = option.getRecommendationConfig();
+    return config != null && (!config.matchingKeywords().isEmpty() || !config.categoryCodes().isEmpty());
   }
 
   private void applyFields(FormOption option, AdminFormOptionRequest request) {
     option.setLabel(request.label().trim());
     option.setIcon(blankToNull(request.icon()));
     option.setExtra(request.extra());
+    String groupCode = option.getGroup().getGroupCode();
+    if (request.recommendationConfig() != null || groupCode.equals("PACE") || groupCode.equals("DINING_STYLE")
+        || groupCode.equals("TRANSPORT") || groupCode.equals("COMPANION") || groupCode.equals("BUDGET")
+        || groupCode.equals("SPECIAL_NEED")) {
+      var config = request.recommendationConfig() == null ? option.getRecommendationConfig() : request.recommendationConfig();
+      validator.validate(groupCode, config);
+      option.setRecommendationConfig(config);
+    }
     option.setSortOrder(request.sortOrder());
   }
 
@@ -156,7 +182,7 @@ public class FormOptionService {
 
   private static FormOptionResponse toResponse(FormOption option) {
     return new FormOptionResponse(
-        option.getOptionCode(), option.getLabel(), option.getIcon(), option.getExtra());
+        option.getOptionCode(), option.getLabel(), option.getIcon(), option.getExtra(), option.getRecommendationConfig());
   }
 
   private static AdminFormOption toAdminItem(FormOption option) {
@@ -166,6 +192,7 @@ public class FormOptionService {
         option.getLabel(),
         option.getIcon(),
         option.getExtra(),
+        option.getRecommendationConfig(),
         option.getSortOrder(),
         option.isActive());
   }

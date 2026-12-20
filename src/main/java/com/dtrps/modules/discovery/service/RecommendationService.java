@@ -34,19 +34,6 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class RecommendationService {
-    private static final Map<String, List<String>> DINING_KEYWORDS = Map.of(
-        "VEGETARIAN", List.of("món chay", "đồ chay", "thực đơn chay", "ăn chay", "thuần chay", "nhà hàng chay", "quán chay"),
-        "LOCAL", List.of("ẩm thực địa phương", "món địa phương", "đặc sản", "món truyền thống",
-            "phở bò", "bún chả", "mì quảng", "cơm tấm", "bánh xèo", "bún bò", "cao lầu"),
-        "INTERNATIONAL", List.of("ẩm thực quốc tế", "món quốc tế", "món âu", "ẩm thực âu",
-            "ẩm thực nhật", "ẩm thực hàn", "ẩm thực thái", "ẩm thực trung hoa",
-            "món nhật", "món hàn", "món thái", "sushi", "ramen", "pasta", "pizza", "steak"),
-        "SEAFOOD", List.of("hải sản", "seafood", "tôm hùm", "cua biển", "mực nướng", "hàu nướng"),
-        "BUFFET", List.of("buffet", "ăn tự chọn"),
-        "FAST_FOOD", List.of("đồ ăn nhanh", "thức ăn nhanh", "fast food", "burger", "gà rán", "pizza", "hot dog"),
-        "PASTRIES", List.of("bánh ngọt", "bánh kem", "tiệm bánh", "tiệm patisserie",
-            "patisserie", "pastry", "croissant", "macaron", "cheesecake", "cupcake"));
-
     private static final Pattern DINING_CLAUSE_BOUNDARY = Pattern.compile(
         "[.!?;:\\r\\n]+|(?U)\\s*(?:,?\\s*\\b(?:nhưng|tuy nhiên|but|however)\\b|,\\s*(?=(?:có|phục vụ|bán|cung cấp)\\b))\\s*"
     );
@@ -57,10 +44,6 @@ public class RecommendationService {
     private static final Pattern DINING_AFFIRMATION = Pattern.compile(
         "(?U)\\b(?:vẫn|cũng có|có thêm|ngoài ra có)\\b"
     );
-    private static final Map<String, Pattern> DINING_PATTERNS = DINING_KEYWORDS.entrySet().stream()
-        .collect(java.util.stream.Collectors.toUnmodifiableMap(Map.Entry::getKey, entry ->
-            Pattern.compile("(?U)\\b(?:" + String.join("|", entry.getValue()) + ")\\b")));
-
     private static final Logger log =
         LoggerFactory.getLogger(RecommendationService.class);
 
@@ -113,7 +96,8 @@ public class RecommendationService {
         }
 
         // 2. Xác định số địa điểm cần thiết.
-        int perDay = placesPerDay(profile.travelPace());
+        var pace = profile.catalogue().get("PACE", profile.travelPace());
+        int perDay = pace == null || pace.placesPerDay() == null ? 4 : pace.placesPerDay();
 
         int needed = profile.days() * perDay;
 
@@ -121,6 +105,9 @@ public class RecommendationService {
         var weights = settings.recommendationSettings().weightsFor(priority);
         boolean degraded = false;
         List<String> warnings = new ArrayList<>();
+        if ((pace == null || pace.placesPerDay() == null) && profile.travelPace() != null) {
+            warnings.add("Nhịp độ " + profile.travelPace() + " thiếu số địa điểm mỗi ngày. Tạm dùng " + perDay + ".");
+        }
         float[] queryVector = null;
         if (weights.semantic() > 0) {
             String queryText = queryBuilder.build(profile);
@@ -136,15 +123,25 @@ public class RecommendationService {
         }
         List<Candidate> availableCandidates = findCandidates(userId, profile, queryVector);
 
-        // 5. Loại Bar & Pub khi đi cùng trẻ nhỏ (yêu cầu đặc biệt "kids" hoặc hình thức "Gia đình").
-        if (profile.withKids()) {
+        var excluded = profile.excludedCategories();
+        if (!excluded.isEmpty()) {
             availableCandidates = availableCandidates.stream()
-                .filter(c -> !hasCategory(c, "barPub"))
+                .filter(c -> excluded.stream().noneMatch(code -> hasCategory(c, code)))
                 .toList();
         }
 
         if (profile.options() != null) {
-            List<String> diningStyles = profile.options().selectedDiningStyles();
+            var diningStyles = new ArrayList<DiningMatch>();
+            for (String code : profile.options().selectedDiningStyles()) {
+                var config = profile.catalogue().get("DINING_STYLE", code);
+                var categoryCodes = config == null ? List.<String>of() : config.categoryCodes().stream()
+                    .filter(profile.catalogue().categoryNames()::containsKey).toList();
+                if (config == null || (config.matchingKeywords().isEmpty() && categoryCodes.isEmpty())) {
+                    warnings.add("Phong cách ăn uống " + code + " thiếu cấu hình gợi ý hợp lệ.");
+                    continue;
+                }
+                diningStyles.add(new DiningMatch(profile.catalogue().patterns().get(config), categoryCodes));
+            }
             availableCandidates = availableCandidates.stream()
                 .filter(candidate -> matchesTripPreferences(candidate, profile, diningStyles))
                 .toList();
@@ -271,22 +268,30 @@ public class RecommendationService {
                 profile.planId(), userId, profile.destination(), profile.lodgingCodes(), queryVector);
     }
 
-    private boolean matchesTripPreferences(Candidate candidate, PlanProfile profile, List<String> diningStyles) {
+    private boolean matchesTripPreferences(Candidate candidate, PlanProfile profile, List<DiningMatch> diningStyles) {
         var options = profile.options();
         if ("lodging".equals(candidate.categoryGroup()) && !options.lodgingCodes().isEmpty()) {
             return options.lodgingCodes().stream().anyMatch(code -> hasCategory(candidate, code));
         }
-        if ("fnb".equals(candidate.categoryGroup()) && !diningStyles.isEmpty()) {
+        if ("fnb".equals(candidate.categoryGroup()) && !options.selectedDiningStyles().isEmpty()) {
             return diningStyles.stream()
-                .anyMatch(style -> matchesDiningStyle(style, candidate.name(), candidate.description(),
-                    "LOCAL".equals(style) && hasCategory(candidate, "localEatery")));
+                .anyMatch(style -> matchesDiningStyle(style.keywords(), candidate.name(), candidate.description(),
+                    style.categoryCodes().stream().anyMatch(code -> hasCategory(candidate, code))));
         }
         return true;
     }
 
-    static boolean matchesDiningStyle(String style, String name, String description, boolean categoryMatch) {
-        Pattern keywords = DINING_PATTERNS.get(style);
-        if (keywords == null) return false;
+    private record DiningMatch(Pattern keywords, List<String> categoryCodes) {}
+
+    static Pattern diningPattern(List<String> keywords) {
+        if (keywords.isEmpty()) return null;
+        var literals = keywords.stream().map(keyword -> Pattern.quote(keyword.toLowerCase(Locale.ROOT)))
+            .collect(java.util.stream.Collectors.joining("|"));
+        return Pattern.compile("(?U)(?<!\\w)(?:" + literals + ")(?!\\w)");
+    }
+
+    static boolean matchesDiningStyle(Pattern keywords, String name, String description, boolean categoryMatch) {
+        if (keywords == null) return categoryMatch;
 
         boolean denied = false;
         if (description != null) {
@@ -313,18 +318,6 @@ public class RecommendationService {
         }
         return !denied && (categoryMatch
             || (name != null && keywords.matcher(name.toLowerCase(Locale.ROOT)).find()));
-    }
-
-    private int placesPerDay(String pace) {
-        if (pace == null) {
-            return 4;
-        }
-
-        return switch (pace.toUpperCase()) {
-            case "RELAXED" -> 3;
-            case "PACKED" -> 6;
-            default -> 4;
-        };
     }
 
     private boolean hasCategory(

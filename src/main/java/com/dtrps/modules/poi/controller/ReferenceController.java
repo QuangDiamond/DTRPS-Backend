@@ -62,6 +62,7 @@ public class ReferenceController {
 
     @GetMapping("/special-needs")
     public List<ReferenceItem> specialNeeds() {
-        return referenceDataService.specialNeeds();
+        return formOptionService.list("SPECIAL_NEED").stream()
+            .map(option -> new ReferenceItem(option.code(), option.label())).toList();
     }
 }

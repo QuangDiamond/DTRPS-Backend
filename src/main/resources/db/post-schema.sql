@@ -1,6 +1,32 @@
 -- Objects entities cannot express. Runs on every startup, so each statement must be repeatable.
 -- Statements end with @@ because the DO block contains semicolons.
 
+ALTER TABLE form_options ADD COLUMN IF NOT EXISTS recommendation_config jsonb
+@@
+
+ALTER TABLE preference_question_options ADD COLUMN IF NOT EXISTS recommendation_config jsonb
+@@
+
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'travel_plans'
+          AND column_name = 'travel_pace' AND character_maximum_length < 50
+    ) THEN
+        ALTER TABLE travel_plans ALTER COLUMN travel_pace TYPE varchar(50);
+    END IF;
+END $$
+@@
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_form_option_code_ci
+ON form_options (group_code, lower(option_code))
+@@
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_preference_answer_code_ci
+ON preference_question_options (lower(code))
+@@
+
 -- Only one active subscription per business
 CREATE UNIQUE INDEX IF NOT EXISTS uq_business_active_subscription
 ON subscriptions(business_id)

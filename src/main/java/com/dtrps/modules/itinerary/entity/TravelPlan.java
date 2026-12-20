@@ -136,7 +136,7 @@ public class TravelPlan {
     private List<String> experiencePreferences = new ArrayList<>();
 
     @ColumnDefault("'BALANCED'")
-    @Column(name = "travel_pace", nullable = false, length = 20)
+    @Column(name = "travel_pace", nullable = false, length = 50)
     private String travelPace = "BALANCED";
 
     @ColumnDefault("'DRAFT'")

@@ -11,9 +11,12 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
+import com.dtrps.modules.itinerary.dto.RecommendationOptionConfig;
 import lombok.Getter;
 import lombok.Setter;
 import org.hibernate.annotations.ColumnDefault;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 /** One answer choice under a {@link PreferenceQuestion}. The code is what gets stored/validated. */
 @Entity
@@ -45,6 +48,10 @@ public class PreferenceQuestionOption {
 
   @Column(name = "label", nullable = false, length = 150)
   private String label;
+
+  @JdbcTypeCode(SqlTypes.JSON)
+  @Column(name = "recommendation_config", columnDefinition = "jsonb")
+  private RecommendationOptionConfig recommendationConfig;
 
   @ColumnDefault("0")
   @Column(name = "sort_order", nullable = false)

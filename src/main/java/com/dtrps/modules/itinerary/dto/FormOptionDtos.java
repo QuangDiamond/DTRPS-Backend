@@ -1,6 +1,7 @@
 package com.dtrps.modules.itinerary.dto;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.Map;
@@ -11,7 +12,8 @@ public final class FormOptionDtos {
 
   /** What travelers see: the option's code, label, icon and group-specific extra fields. */
   public record FormOptionResponse(
-      String code, String label, String icon, Map<String, Object> extra) {}
+      String code, String label, String icon, Map<String, Object> extra,
+      RecommendationOptionConfig recommendationConfig) {}
 
   /** What the admin list screen shows: everything, inactive options included. */
   public record AdminFormOption(
@@ -20,6 +22,7 @@ public final class FormOptionDtos {
       String label,
       String icon,
       Map<String, Object> extra,
+      RecommendationOptionConfig recommendationConfig,
       int sortOrder,
       boolean active) {}
 
@@ -35,6 +38,7 @@ public final class FormOptionDtos {
           String label,
       @Size(max = 50, message = "Tên icon tối đa 50 ký tự") String icon,
       Map<String, Object> extra,
+      @Valid RecommendationOptionConfig recommendationConfig,
       int sortOrder) {}
 
   public record FormOptionStatusRequest(boolean active) {}

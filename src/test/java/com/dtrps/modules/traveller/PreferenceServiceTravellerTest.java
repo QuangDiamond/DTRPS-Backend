@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 
 import com.dtrps.exception.ApiException;
 import com.dtrps.modules.itinerary.service.PreferenceQuestionService;
+import com.dtrps.modules.itinerary.service.FormOptionService;
 import com.dtrps.modules.poi.entity.PlaceCategory;
 import com.dtrps.modules.poi.entity.SpecialNeed;
 import com.dtrps.modules.poi.repository.PlaceCategoryRepository;
@@ -52,6 +53,9 @@ class PreferenceServiceTravellerTest {
     @Mock
     private PreferenceQuestionService preferenceQuestionService;
 
+    @Mock
+    private FormOptionService formOptionService;
+
     private PreferenceService service;
 
     @BeforeEach
@@ -61,7 +65,7 @@ class PreferenceServiceTravellerTest {
                 userRepository,
                 categoryRepository,
                 specialNeedRepository,
-                preferenceQuestionService
+                preferenceQuestionService, formOptionService
         );
     }
 

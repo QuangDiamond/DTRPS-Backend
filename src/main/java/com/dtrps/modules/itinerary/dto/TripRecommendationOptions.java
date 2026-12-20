@@ -9,7 +9,7 @@ import java.util.Objects;
 
 public record TripRecommendationOptions(
     @NotEmpty @Size(max = 34) List<@NotBlank @Size(max = 50) String> provinceCodes,
-    @Pattern(regexp = "car|motorbike|walk|bus|train|plane") String transport,
+    @Pattern(regexp = "[a-zA-Z0-9_]{1,50}") String transport,
     // Dining style codes are admin-managed (FormOptionService, group "DINING_STYLE"), so they
     // can't be a compile-time @Pattern; checked instead in TravelPlanService.applyRecommendationOptions.
     String dining,
@@ -17,8 +17,8 @@ public record TripRecommendationOptions(
     @Pattern(regexp = "DEFAULT|PLACE|BUDGET") String priority,
     // Transport codes are admin-managed (FormOptionService, group "TRANSPORT"), so they can't be
     // a compile-time @Pattern either; checked in TravelPlanService.applyRecommendationOptions.
-    @Size(min = 1, max = 3) List<@NotBlank @Size(max = 50) String> transports,
-    @Size(max = 7) List<@NotBlank String> diningStyles) {
+    @Size(min = 1, max = 50) List<@NotBlank @Size(max = 50) String> transports,
+    @Size(max = 50) List<@NotBlank @Size(max = 50) String> diningStyles) {
 
   public TripRecommendationOptions(List<String> provinceCodes, String transport, String dining,
       List<String> lodgingCodes, String priority) {

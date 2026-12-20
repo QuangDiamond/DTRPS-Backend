@@ -481,13 +481,19 @@ public class TravelPlanService {
             }
         }
         if (!options.selectedDiningStyles().isEmpty()) {
-            Set<String> diningStyles = formOptionService.validCodes("DINING_STYLE");
+            Set<String> diningStyles = new java.util.HashSet<>(formOptionService.validCodes("DINING_STYLE"));
+            if (plan.getRecommendationOptions() != null) {
+                diningStyles.addAll(plan.getRecommendationOptions().selectedDiningStyles());
+            }
             if (!diningStyles.containsAll(options.selectedDiningStyles())) {
                 throw new ApiException(HttpStatus.BAD_REQUEST, "Phong cách ăn uống không hợp lệ.");
             }
         }
         if (!options.selectedTransports().isEmpty()) {
-            Set<String> transports = formOptionService.validCodes("TRANSPORT");
+            Set<String> transports = new java.util.HashSet<>(formOptionService.validCodes("TRANSPORT"));
+            if (plan.getRecommendationOptions() != null) {
+                transports.addAll(plan.getRecommendationOptions().selectedTransports());
+            }
             if (!transports.containsAll(options.selectedTransports())) {
                 throw new ApiException(HttpStatus.BAD_REQUEST, "Phương tiện không hợp lệ.");
             }
@@ -532,7 +538,7 @@ public class TravelPlanService {
 
         if (fields.experiencePreferences() != null) {
             plan.setExperiencePreferences(new ArrayList<>(
-                    validateExperiencePreferences(fields.experiencePreferences())));
+                    validateExperiencePreferences(fields.experiencePreferences(), plan.getExperiencePreferences())));
         }
 
         plan.setCategoryCodes(
@@ -540,6 +546,7 @@ public class TravelPlanService {
                         validateCategoryCodes(fields.categoryCodes())));
 
         if (fields.travelPace() != null
+                && !(plan.getPlanId() != null && fields.travelPace().equals(plan.getTravelPace()))
                 && !formOptionService.validCodes("PACE").contains(fields.travelPace())) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "Nhịp độ chuyến đi không hợp lệ.");
         }
@@ -553,8 +560,9 @@ public class TravelPlanService {
     // HÀM PHỤ — DANH MỤC TRẢI NGHIỆM
     // =========================================================
 
-    private List<String> validateExperiencePreferences(List<String> codes) {
-        Set<String> validCodes = preferenceQuestionService.validCodes();
+    private List<String> validateExperiencePreferences(List<String> codes, List<String> existing) {
+        Set<String> validCodes = new java.util.HashSet<>(preferenceQuestionService.validCodes());
+        if (existing != null) validCodes.addAll(existing);
         if (codes.size() > validCodes.size()) {
             throw new ApiException(HttpStatus.BAD_REQUEST,
                     "Chỉ được chọn tối đa " + validCodes.size() + " sở thích trải nghiệm");

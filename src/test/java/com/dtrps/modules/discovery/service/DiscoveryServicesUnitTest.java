@@ -62,7 +62,7 @@ class DiscoveryServicesUnitTest {
         companion,
         List.of(),
         List.of(),
-        needs);
+        needs, null, RecommendationCatalogueFixture.SEED);
   }
 
   private static Candidate candidate(long id, String name, String primaryCat, Set<String> cats) {

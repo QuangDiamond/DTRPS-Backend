@@ -15,6 +15,7 @@ import org.springframework.stereotype.Component;
 public class DatabaseInitializer implements ApplicationRunner {
   private static final String POST_SCHEMA_SCRIPT = "db/post-schema.sql";
   private static final String REFERENCE_DATA_SCRIPT = "db/reference-data.sql";
+  private static final String RECOMMENDATION_CONFIG_SCRIPT = "db/recommendation-config.sql";
   private static final String BLOCK_SEPARATOR = "@@";
 
   private final DataSource dataSource;
@@ -29,6 +30,7 @@ public class DatabaseInitializer implements ApplicationRunner {
         new ResourceDatabasePopulator(new ClassPathResource(POST_SCHEMA_SCRIPT));
     postSchema.setSeparator(BLOCK_SEPARATOR);
     postSchema.execute(dataSource);
-    new ResourceDatabasePopulator(new ClassPathResource(REFERENCE_DATA_SCRIPT)).execute(dataSource);
+    new ResourceDatabasePopulator(new ClassPathResource(REFERENCE_DATA_SCRIPT),
+        new ClassPathResource(RECOMMENDATION_CONFIG_SCRIPT)).execute(dataSource);
   }
 }

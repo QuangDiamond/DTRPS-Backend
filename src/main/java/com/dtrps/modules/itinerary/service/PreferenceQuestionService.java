@@ -14,9 +14,9 @@ import com.dtrps.modules.itinerary.repository.PreferenceQuestionOptionRepository
 import com.dtrps.modules.itinerary.repository.PreferenceQuestionRepository;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -46,15 +46,16 @@ public class PreferenceQuestionService {
   private final AuditService auditService;
 
   /** Union of every active option code across active questions — invalidated whole on any write. */
-  private final AtomicReference<Set<String>> validCodesCache = new AtomicReference<>();
+  private final RecommendationOptionValidator validator;
 
   public PreferenceQuestionService(
       PreferenceQuestionRepository questionRepository,
       PreferenceQuestionOptionRepository optionRepository,
-      AuditService auditService) {
+      AuditService auditService, RecommendationOptionValidator validator) {
     this.questionRepository = questionRepository;
     this.optionRepository = optionRepository;
     this.auditService = auditService;
+    this.validator = validator;
   }
 
   @Transactional(readOnly = true)
@@ -74,7 +75,7 @@ public class PreferenceQuestionService {
                         .map(
                             option ->
                                 new QuestionOptionResponse(
-                                    option.getCode(), option.getEmoji(), option.getLabel()))
+                                    option.getCode(), option.getEmoji(), option.getLabel(), option.getRecommendationConfig()))
                         .toList()))
         .toList();
   }
@@ -97,7 +98,6 @@ public class PreferenceQuestionService {
     question.setCode(code);
     applyQuestionFields(question, request);
     questionRepository.saveAndFlush(question);
-    invalidateCache();
     auditService.record(adminId, ACTION_QUESTION_CREATED, AUDIT_ENTITY, question.getQuestionId(), code);
     return toAdminQuestion(question);
   }
@@ -107,7 +107,6 @@ public class PreferenceQuestionService {
     PreferenceQuestion question = question(questionId);
     applyQuestionFields(question, request);
     questionRepository.flush();
-    invalidateCache();
     auditService.record(adminId, ACTION_QUESTION_UPDATED, AUDIT_ENTITY, questionId);
     return toAdminQuestion(question);
   }
@@ -117,7 +116,6 @@ public class PreferenceQuestionService {
     PreferenceQuestion question = question(questionId);
     question.setActive(active);
     questionRepository.flush();
-    invalidateCache();
     auditService.record(
         adminId, ACTION_QUESTION_STATUS, AUDIT_ENTITY, questionId, active ? "ACTIVE" : "INACTIVE");
     return toAdminQuestion(question);
@@ -129,15 +127,18 @@ public class PreferenceQuestionService {
     PreferenceQuestion question = question(questionId);
     requireCode(request.code());
     String code = request.code().trim();
-    if (optionRepository.existsByQuestion_QuestionIdAndCodeIgnoreCase(questionId, code)) {
+    if (optionRepository.existsByCodeIgnoreCase(code)) {
       throw new ApiException(HttpStatus.CONFLICT, DUPLICATE_OPTION_CODE);
     }
     PreferenceQuestionOption option = new PreferenceQuestionOption();
     option.setQuestion(question);
     option.setCode(code);
     applyOptionFields(option, request);
-    optionRepository.saveAndFlush(option);
-    invalidateCache();
+    try {
+      optionRepository.saveAndFlush(option);
+    } catch (DataIntegrityViolationException conflict) {
+      throw new ApiException(HttpStatus.CONFLICT, DUPLICATE_OPTION_CODE);
+    }
     auditService.record(adminId, ACTION_OPTION_CREATED, AUDIT_ENTITY, option.getOptionId(), code);
     return toAdminOption(option);
   }
@@ -148,7 +149,6 @@ public class PreferenceQuestionService {
     PreferenceQuestionOption option = option(optionId);
     applyOptionFields(option, request);
     optionRepository.flush();
-    invalidateCache();
     auditService.record(adminId, ACTION_OPTION_UPDATED, AUDIT_ENTITY, optionId);
     return toAdminOption(option);
   }
@@ -156,9 +156,9 @@ public class PreferenceQuestionService {
   @Transactional
   public AdminQuestionOption changeOptionStatus(Long adminId, Long optionId, boolean active) {
     PreferenceQuestionOption option = option(optionId);
+    if (active) validator.validate("EXPERIENCE", option.getRecommendationConfig());
     option.setActive(active);
     optionRepository.flush();
-    invalidateCache();
     auditService.record(
         adminId, ACTION_OPTION_STATUS, AUDIT_ENTITY, optionId, active ? "ACTIVE" : "INACTIVE");
     return toAdminOption(option);
@@ -166,20 +166,8 @@ public class PreferenceQuestionService {
 
   /** Every active option code across active questions — for backend validation. */
   public Set<String> validCodes() {
-    Set<String> cached = validCodesCache.get();
-    if (cached != null) {
-      return cached;
-    }
-    Set<String> computed =
-        optionRepository.findByActiveTrueAndQuestion_ActiveTrueOrderBySortOrderAsc().stream()
-            .map(PreferenceQuestionOption::getCode)
-            .collect(Collectors.toUnmodifiableSet());
-    validCodesCache.set(computed);
-    return computed;
-  }
-
-  private void invalidateCache() {
-    validCodesCache.set(null);
+    return optionRepository.findByActiveTrueAndQuestion_ActiveTrueOrderBySortOrderAsc().stream()
+        .map(PreferenceQuestionOption::getCode).collect(Collectors.toUnmodifiableSet());
   }
 
   private void applyQuestionFields(PreferenceQuestion question, AdminQuestionRequest request) {
@@ -190,6 +178,9 @@ public class PreferenceQuestionService {
   }
 
   private void applyOptionFields(PreferenceQuestionOption option, AdminQuestionOptionRequest request) {
+    var config = request.recommendationConfig() == null ? option.getRecommendationConfig() : request.recommendationConfig();
+    validator.validate("EXPERIENCE", config);
+    option.setRecommendationConfig(config);
     option.setEmoji(blankToNull(request.emoji()));
     option.setLabel(request.label().trim());
     option.setSortOrder(request.sortOrder());
@@ -236,7 +227,7 @@ public class PreferenceQuestionService {
         option.getEmoji(),
         option.getLabel(),
         option.getSortOrder(),
-        option.isActive());
+        option.isActive(), option.getRecommendationConfig());
   }
 
   private static String blankToNull(String value) {

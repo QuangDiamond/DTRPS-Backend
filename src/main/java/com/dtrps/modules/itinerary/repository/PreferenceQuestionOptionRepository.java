@@ -6,6 +6,9 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface PreferenceQuestionOptionRepository
     extends JpaRepository<PreferenceQuestionOption, Long> {
+  List<PreferenceQuestionOption> findAllByOrderByOptionIdAsc();
+
+  boolean existsByCodeIgnoreCase(String code);
 
   List<PreferenceQuestionOption> findByQuestion_QuestionIdOrderBySortOrderAsc(Long questionId);
 
